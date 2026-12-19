@@ -140,9 +140,11 @@ class ToolsTest(Base):
     def test_history(self):
         err, d = self.call("get_usage_history", limit=5)
         self.assertFalse(err)
-        self.assertEqual(len(d["weeks"]), 1)
-        self.assertEqual(d["weeks"][0]["final_account_pct"], 58)
-        self.assertEqual(d["weeks"][0]["polls"], 5)
+        polled = [w for w in d["weeks"] if w["polls"]]  # local-only weeks (no polls) may also appear
+        self.assertEqual(len(polled), 1)
+        self.assertEqual(polled[0]["final_account_pct"], 58)
+        self.assertEqual(polled[0]["polls"], 5)
+        self.assertTrue(all(w["final_account_pct"] is None for w in d["weeks"] if not w["polls"]))
         self.assertTrue(self.call("get_usage_history", limit=0)[0])
 
     def test_should_i_wait(self):
