@@ -149,18 +149,20 @@ class Tools:
         now = self.now()
         st = analytics.status(conn, self.cfg, acc, now=now)
         r = st["latest"] or {}
+        snap = st.get("snapshot") or {}  # one consistent view: live local totals + latest account %
         lim = st["limit_usd"]
         week = st["windows"].get("week") or {}
         five = st["windows"].get("five_hour") or {}
-        pct = r.get("account_pct")
-        resets = r.get("resets_at") or week.get("resets_at")
+        pct = snap.get("account_pct", r.get("account_pct"))
+        resets = snap.get("resets_at") or r.get("resets_at") or week.get("resets_at")
         out = {
-            "account": acc, "now": _iso(now), "as_of": r.get("ts"),
+            "account": acc, "now": _iso(now), "as_of": snap.get("account_pct_ts") or r.get("ts"),
             "week_pct": pct, "resets_at": resets,
             "hours_to_reset": _hours_until(resets, now),
-            "local_pct": r.get("local_pct"), "local_usd": r.get("local_usd"),
-            "other_pct": r.get("other_pct"),
-            "other_usd": None if r.get("other_pct") is None else _r(r["other_pct"] / 100 * (r.get("limit_usd") or lim)),
+            "local_pct": snap.get("local_pct", r.get("local_pct")), "local_usd": snap.get("local_usd", r.get("local_usd")),
+            "other_pct": snap.get("other_pct", r.get("other_pct")),
+            "other_usd": snap.get("other_usd") if snap else (None if r.get("other_pct") is None
+                                                            else _r(r["other_pct"] / 100 * (r.get("limit_usd") or lim))),
             "limit_usd": lim, "limit_source": st["limit_source"],
             "remaining_usd": None if pct is None else _r(max(0.0, 100 - pct) / 100 * lim),
             "five_hour_pct": five.get("used_pct"), "five_hour_resets_at": five.get("resets_at"),

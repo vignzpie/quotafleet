@@ -447,7 +447,11 @@ function renderHeadline() {
     note.textContent = st && st.limit_usd ? `100% ≈ ${fmtUsd(st.limit_usd)} (${st.limit_source || "configured"})` : "";
     return;
   }
-  const acct = num(latest.account_pct), local = num(latest.local_pct), other = num(latest.other_pct);
+  // Prefer the server's consistent snapshot (live local totals + latest account %) over the raw last poll.
+  const snap = (st && st.snapshot) || {};
+  const acct = num(snap.account_pct) ?? num(latest.account_pct);
+  const local = num(snap.local_pct) ?? num(latest.local_pct);
+  const other = num(snap.other_pct) ?? num(latest.other_pct);
   $("pct").textContent = acct != null ? fmtPct(acct) : fmtPct(local, 1);
   renderGauge(acct, local);
 
@@ -479,7 +483,7 @@ function renderHeadline() {
   if (polled && now - polled.getTime() > 2 * 3600_000) reset.append(" ", h("span", { class: "badge stale", text: "stale" }));
 
   clear(split,
-    splitItem("b-local", "Known devices", `${fmtPct(local, 1)}`, fmtUsd(latest.local_usd)),
+    splitItem("b-local", "Known devices", `${fmtPct(local, 1)}`, fmtUsd(num(snap.local_usd) ?? latest.local_usd)),
     acct != null ? splitItem("b-other", "Other devices + web", other != null ? fmtPct(Math.max(other, 0), 1) : "–",
       other != null && other < -2 ? "local exceeds account — check limit" : null) : null);
 
