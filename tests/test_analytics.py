@@ -102,6 +102,45 @@ class ForecastTest(unittest.TestCase):
         self.assertEqual(fc["hits_100_at"], last.isoformat(timespec="seconds"))
 
 
+    def test_blend_with_week_average_when_recent_data_is_thin(self):
+        # 3.5 days into the week at 42% (week average 0.5 pts/h), then 1.5 h of polls with one step
+        t = RESET - dt.timedelta(days=3, hours=12)
+        last = series(self.conn, t, 10, [41.0] * 5 + [42.0] * 5)
+        fc = analytics.forecast(self.conn, self.cfg, now=last)
+        self.assertEqual(fc["method"], "blend")
+        self.assertEqual(fc["recent_weight"], 0.25)                # max(1.5 h / 6 h, 1 step / 4)
+        w, rec, avg = fc["recent_weight"], fc["recent_pace_pct_per_hour"], fc["week_avg_pace_pct_per_hour"]
+        self.assertAlmostEqual(fc["pace_pct_per_hour"], w * rec + (1 - w) * avg, places=2)
+        self.assertLess(fc["pace_pct_per_hour"], rec)
+
+    def test_uncertainty_band(self):
+        pcts = [float(int(40 + 2 * i / 12)) for i in range(97)]
+        last = series(self.conn, T0, 5, pcts)
+        fc = analytics.forecast(self.conn, self.cfg, now=last)
+        for k in ("pace_pct_per_hour", "basis_hours", "method", "current_pct", "as_of", "resets_at",
+                  "projected_pct_at_reset", "hits_100_at", "hours_to_100"):      # contract keys kept
+            self.assertIn(k, fc)
+        self.assertLessEqual(fc["pace_low_pct_per_hour"], fc["pace_pct_per_hour"])
+        self.assertGreaterEqual(fc["pace_high_pct_per_hour"], fc["pace_pct_per_hour"])
+        self.assertLess(fc["projected_low"], fc["projected_pct_at_reset"])
+        self.assertGreaterEqual(fc["projected_high"], fc["projected_pct_at_reset"])
+        # the low end is "back to the week average"
+        to_reset = (RESET - last).total_seconds() / 3600
+        self.assertAlmostEqual(fc["projected_low"], fc["current_pct"] + fc["week_avg_pace_pct_per_hour"] * to_reset,
+                               delta=0.2)
+
+    def test_step_midpoints_recover_true_pace(self):
+        # 1.5 pts/h true pace, 25-minute polls not aligned with the steps, floor-quantized
+        for phase in (0.0, 0.3, 0.7):
+            conn = db.connect(":memory:")
+            self.addCleanup(conn.close)
+            pcts = [float(int(20 + phase + 1.5 * i * 25 / 60)) for i in range(15)]
+            last = series(conn, T0, 25, pcts)
+            fc = analytics.forecast(conn, self.cfg, now=last)
+            self.assertEqual(fc["method"], "window")
+            self.assertAlmostEqual(fc["pace_pct_per_hour"], 1.5, delta=0.12, msg=f"phase {phase}")
+
+
 class CalibrateTest(unittest.TestCase):
     def setUp(self):
         self.conn = db.connect(":memory:")
@@ -127,7 +166,7 @@ class CalibrateTest(unittest.TestCase):
         self.assertEqual(cal["n"], 10)
         self.assertAlmostEqual(cal["estimate_usd"], 1310.0, delta=1)
         self.assertAlmostEqual(cal["median_usd"], 950.0, delta=1)
-        self.assertEqual(cal["confidence"], "medium")
+        self.assertEqual(cal["confidence"], "high")          # 10 stretches that agree well enough
         self.assertTrue(cal["stored"])
         self.assertAlmostEqual(db.get_setting(self.conn, "calibrated_limit_usd"), 1310.0, delta=1)
         from usage_poller import poller
@@ -152,6 +191,69 @@ class CalibrateTest(unittest.TestCase):
         self.assertEqual(cal["n"], 6)
         self.assertFalse(cal["stored"])
         self.assertIsNone(db.get_setting(self.conn, "calibrated_limit_usd"))
+
+
+    def stretches(self, start, n, usd_per_4pts, resets=RESET, pct0=0.0):
+        """n + 1 hourly polls, +4 pts and +usd_per_4pts local $ each hour."""
+        for i in range(n + 1):
+            add_run(self.conn, start + i * H, pct0 + 4 * i, usd_per_4pts * i, resets=resets)
+        return start + n * H
+
+    def test_high_confidence_needs_ten_stretches(self):
+        self.stretches(T0 - 20 * H, 9, 40)
+        cal = analytics.calibrate(self.conn, make_cfg(), now=T0)
+        self.assertEqual((cal["n"], cal["confidence"]), (9, "medium"))
+        add_run(self.conn, T0 - 10 * H, 40.0, 400.0)
+        cal = analytics.calibrate(self.conn, make_cfg(), now=T0)
+        self.assertEqual((cal["n"], cal["confidence"]), (10, "high"))
+
+    def test_whole_finished_week_counts(self):
+        from usage_poller.models import UsageDay
+        old = RESET - dt.timedelta(days=7)
+        start = old - dt.timedelta(days=7)
+        # polled from 1 h after the week start to 1 h before its reset; finished at 50%
+        add_run(self.conn, start + H, 0.0, 0.0, resets=old)
+        add_run(self.conn, old - H, 50.0, 500.0, resets=old)
+        db.upsert_usage(self.conn, [UsageDay("laptop", "claude_code", "2026-12-05", 400.0),
+                                    UsageDay("pi", "claude_code", "2026-12-08", 200.0),
+                                    UsageDay("laptop", "claude_code", "2026-12-11", 99.0)])   # next week
+        cal = analytics.calibrate(self.conn, make_cfg(), now=T0, store=False)
+        # the first->last poll rise is an ordinary stretch ($500 / 50% = $1000); the whole week adds one
+        self.assertEqual((cal["n_weeks"], cal["n_stretches"]), (1, 1))
+        self.assertEqual(cal["lower_bound_usd"], 1200.0)                # $600 (usage_daily) / 50%
+        self.assertEqual(cal["estimate_usd"], 1200.0)
+        self.assertEqual(cal["flags"], ["raised_to_lower_bound"])
+        # an unfinished week (last poll long before the reset) is not used
+        self.conn.execute("DELETE FROM poll_runs WHERE ts = ?", ((old - H).isoformat(timespec="seconds"),))
+        add_run(self.conn, old - 30 * H, 50.0, 500.0, resets=old)
+        cal = analytics.calibrate(self.conn, make_cfg(), now=T0, store=False)
+        self.assertEqual((cal["n_weeks"], cal["n_stretches"], cal["lower_bound_usd"]), (0, 1, None))
+
+    def test_never_below_physical_lower_bound(self):
+        from usage_poller.models import UsageDay
+        cfg = make_cfg(limit="auto")
+        old = RESET - dt.timedelta(days=7)
+        add_run(self.conn, old - dt.timedelta(days=7) + H, 0.0, 0.0, resets=old)
+        add_run(self.conn, old - H, 60.0, 0.0, resets=old)    # polls saw no local $ (collected later)
+        db.upsert_usage(self.conn, [UsageDay("laptop", "claude_code", "2026-12-06", 720.0)])   # $720 / 60% = $1200
+        self.stretches(T0, 8, 32)                                       # stretches imply only $800
+        cal = analytics.calibrate(self.conn, cfg, now=T0 + 9 * H)
+        self.assertLess(cal["p90_usd"], 1200.0)
+        self.assertEqual(cal["estimate_usd"], 1200.0)
+        self.assertEqual(cal["flags"], ["raised_to_lower_bound"])
+        self.assertTrue(cal["stored"])
+        self.assertEqual(db.get_setting(self.conn, "calibrated_limit_usd"), 1200.0)
+
+    def test_implausibly_high_is_flagged_not_stored(self):
+        cfg = make_cfg(limit="auto")                                    # default_limit_usd 1950
+        self.stretches(T0, 6, 320)                                      # implies $8,000 > 3 x 1950
+        cal = analytics.calibrate(self.conn, cfg, now=T0 + 7 * H)
+        self.assertEqual(cal["estimate_usd"], 8000.0)
+        self.assertIn("above_3x_default", cal["flags"])
+        self.assertEqual(cal["confidence"], "low")
+        self.assertFalse(cal["stored"])
+        self.assertIsNone(db.get_setting(self.conn, "calibrated_limit_usd"))
+        self.assertIn("above_3x_default", analytics.report_text(self.conn, cfg, now=T0 + 7 * H))
 
 
 class AnomalyTest(unittest.TestCase):
@@ -206,6 +308,33 @@ class AnomalyTest(unittest.TestCase):
     def test_old_anomalies_outside_lookback(self):
         series(self.conn, T0, 10, [80.0, 5.0])
         self.assertEqual(self.kinds(T0 + 30 * H), [])
+
+
+    def two_weeks(self, prev_usd, cur_usd, cur_n=12):
+        """Previous week: 12 hourly +4 pt stretches ending at its reset; current week: cur_n from its start."""
+        old = RESET - dt.timedelta(days=7)
+        for i in range(13):
+            add_run(self.conn, old - (13 - i) * H, 40.0 + 4 * i, prev_usd * i, resets=old)
+        for i in range(cur_n + 1):
+            add_run(self.conn, old + (i + 1) * H, 4.0 * i, cur_usd * i)
+        return old + (cur_n + 2) * H
+
+    def test_limit_changed(self):
+        now = self.two_weeks(40, 26)          # $1000 -> $650 per 100%
+        an = [a for a in analytics.detect_anomalies(self.conn, self.cfg, now=now) if a["kind"] == "limit_changed"]
+        self.assertEqual(len(an), 1)
+        self.assertEqual(an[0]["message"], "Your weekly limit looks ~35% lower than last week (~$650 vs ~$1,000)")
+        self.assertEqual(an[0]["ts"], (RESET - dt.timedelta(days=7) + 11 * H).isoformat(timespec="seconds"))
+        weekly = analytics.calibrate(self.conn, self.cfg, now=now, store=False)["weekly"]
+        self.assertEqual([(w["estimate_usd"], w["confidence"]) for w in weekly], [(1000.0, "high"), (650.0, "high")])
+
+    def test_limit_changed_needs_high_confidence_and_big_change(self):
+        now = self.two_weeks(40, 26, cur_n=6)                          # only 6 stretches this week
+        self.assertNotIn("limit_changed", self.kinds(now))
+
+    def test_small_change_is_not_anomaly(self):
+        now = self.two_weeks(40, 32)                                   # -20%
+        self.assertNotIn("limit_changed", self.kinds(now))
 
 
 class AlertsTest(unittest.TestCase):
@@ -270,6 +399,19 @@ class AlertsTest(unittest.TestCase):
         self.assertEqual(self.send.call_args_list[0].kwargs["pct"], 95.0)
 
 
+    def test_limit_changed_alert_once(self):
+        old = RESET - dt.timedelta(days=7)
+        for i in range(13):
+            add_run(self.conn, old - (13 - i) * H, 40.0 + 4 * i, 40.0 * i, resets=old)
+        for i in range(13):
+            add_run(self.conn, old + (i + 1) * H, 4.0 * i, 26.0 * i)
+        now = old + 14 * H
+        msgs = analytics.check_alerts(self.conn, self.cfg, now=now)
+        self.assertEqual(len([m for m in msgs if "limit looks" in m]), 1)
+        self.assertEqual([m for m in analytics.check_alerts(self.conn, self.cfg, now=now + 2 * H) if "limit looks" in m],
+                         [])
+
+
 class StatusWeeksReportTest(unittest.TestCase):
     def setUp(self):
         self.conn = db.connect(":memory:")
@@ -278,8 +420,8 @@ class StatusWeeksReportTest(unittest.TestCase):
 
     def test_status_shape_empty(self):
         st = analytics.status(self.conn, self.cfg, now=T0)
-        self.assertEqual(set(st), {"account", "now", "latest", "limit_usd", "limit_source", "forecast", "calibration",
-                                   "windows", "devices", "anomalies", "alerts", "headroom"})
+        self.assertEqual(set(st), {"account", "now", "latest", "snapshot", "limit_usd", "limit_source", "forecast",
+                                   "calibration", "windows", "devices", "anomalies", "alerts", "headroom"})
         self.assertIsNone(st["latest"])
         self.assertEqual(st["limit_source"], "default")
         self.assertEqual(st["limit_usd"], 1950.0)
@@ -291,7 +433,8 @@ class StatusWeeksReportTest(unittest.TestCase):
         db.upsert_device(self.conn, "mac", "MacBook", "collected", seen_at=(T0 - 0.1 * H).isoformat())
         db.upsert_device(self.conn, "pi", "Pi", "collected", seen_at=(T0 - 1 * H).isoformat())
         db.upsert_usage(self.conn, [UsageDay("mac", "claude_code", "2026-12-13", 70.0),
-                                    UsageDay("pi", "claude_code", "2026-12-14", 30.0)])
+                                    UsageDay("pi", "claude_code", "2026-12-14", 30.0),
+                                    UsageDay("old-box", "claude_code", "2026-12-12", 4.0)])
         db.insert_account_windows(self.conn, [AccountWindow((T0 - H).isoformat(), "week", 40, RESET.isoformat()),
                                               AccountWindow(T0.isoformat(), "week", 41, RESET.isoformat()),
                                               AccountWindow(T0.isoformat(), "five_hour", 12, None)])
@@ -307,7 +450,8 @@ class StatusWeeksReportTest(unittest.TestCase):
         self.assertFalse(devs["mac"]["stale"])
         self.assertTrue(devs["pi"]["stale"])
         self.assertEqual(devs["old-box"]["kind"], "unregistered")
-        self.assertEqual(st["forecast"]["method"], "window")
+        self.assertEqual(st["forecast"]["method"], "blend")       # 2 h of data, 3 steps: w = 3/4
+        self.assertEqual(st["forecast"]["recent_weight"], 0.75)
         for k in ("pace_pct_per_hour", "projected_pct_at_reset", "hits_100_at", "hours_to_100", "basis_hours"):
             self.assertIn(k, st["forecast"])
         import json
