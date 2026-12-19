@@ -1,0 +1,7 @@
+{
+  "data": [
+    {"period": "Dec 18, 2026", "totalCost": 1.5, "inputTokens": 10, "outputTokens": 20, "cacheCreationTokens": 0, "cacheReadTokens": 70, "models": ["gemini-3-pro"]},
+    {"period": "2026-12-19", "totalCost": 0.5, "totalTokens": 42, "sessionCount": 3},
+    {"period": "2026-12", "totalCost": 9.9}
+  ]
+}

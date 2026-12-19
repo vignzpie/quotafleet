@@ -1,0 +1,32 @@
+{
+  "daily": [
+    {
+      "cacheCreationTokens": 1000,
+      "cacheReadTokens": 20000,
+      "date": "2026-12-18",
+      "inputTokens": 100,
+      "modelBreakdowns": [
+        {"cacheCreationTokens": 800, "cacheReadTokens": 15000, "cost": 4.25, "inputTokens": 80, "modelName": "claude-opus-5-5", "outputTokens": 900},
+        {"cacheCreationTokens": 200, "cacheReadTokens": 5000, "cost": 0.75, "inputTokens": 20, "modelName": "claude-haiku-5-5", "outputTokens": 100}
+      ],
+      "modelsUsed": ["claude-opus-5-5", "claude-haiku-5-5"],
+      "outputTokens": 1000,
+      "totalCost": 5.0,
+      "totalTokens": 22100
+    },
+    {
+      "cacheCreationTokens": 500,
+      "cacheReadTokens": 10000,
+      "date": "2026-12-19",
+      "inputTokens": 50,
+      "modelBreakdowns": [
+        {"cacheCreationTokens": 500, "cacheReadTokens": 10000, "cost": 2.123456, "inputTokens": 50, "modelName": "claude-opus-5-5", "outputTokens": 400}
+      ],
+      "modelsUsed": ["claude-opus-5-5"],
+      "outputTokens": 400,
+      "totalCost": 2.123456,
+      "totalTokens": 10950
+    }
+  ],
+  "totals": {"cacheCreationTokens": 1500, "cacheReadTokens": 30000, "inputTokens": 150, "outputTokens": 1400, "totalCost": 7.123456, "totalTokens": 33050}
+}

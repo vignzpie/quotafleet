@@ -5,12 +5,14 @@ To add one: subclass Source in a new module, set `type`, implement collect(), an
 from __future__ import annotations
 
 from .base import Source
+from .ccusage_agent import CcusageAgentSource
 from .claude_code import ClaudeCodeSource
 from .hermes import HermesSource
 
 SOURCES: dict[str, type[Source]] = {
     ClaudeCodeSource.type: ClaudeCodeSource,
     HermesSource.type: HermesSource,
+    CcusageAgentSource.type: CcusageAgentSource,
 }
 
 

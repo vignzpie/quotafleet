@@ -1,0 +1,31 @@
+{
+  "daily": [
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 100000,
+      "costUSD": 0.1137,
+      "date": "2026-12-18",
+      "inputTokens": 20000,
+      "models": {
+        "gpt-5.4": {"cacheCreationTokens": 0, "cacheReadTokens": 100000, "inputTokens": 20000, "isFallback": false, "outputTokens": 2600, "reasoningOutputTokens": 1100, "totalTokens": 122600}
+      },
+      "outputTokens": 2600,
+      "reasoningOutputTokens": 1100,
+      "totalTokens": 122600
+    },
+    {
+      "cacheCreationTokens": 0,
+      "cacheReadTokens": 600000,
+      "costUSD": 0.7684,
+      "date": "2026-12-19",
+      "inputTokens": 190000,
+      "models": {
+        "gpt-5.4": {"cacheCreationTokens": 0, "cacheReadTokens": 600000, "inputTokens": 190000, "isFallback": false, "outputTokens": 8500, "reasoningOutputTokens": 3400, "totalTokens": 798500}
+      },
+      "outputTokens": 8500,
+      "reasoningOutputTokens": 3400,
+      "totalTokens": 798500
+    }
+  ],
+  "totals": {"cacheCreationTokens": 0, "cacheReadTokens": 700000, "costUSD": 0.8821, "inputTokens": 210000, "outputTokens": 11100, "reasoningOutputTokens": 4500, "totalTokens": 921100}
+}
