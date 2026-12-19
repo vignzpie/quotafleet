@@ -229,6 +229,7 @@ class OauthFetchTest(unittest.TestCase):
         dbp = os.path.join(self.tmp.name, "usage.db")
         c = config.load(data={"hub": {"db": dbp, "limit_usd": 1000}, "account": {"source": "oauth"}, "devices": []})
         conn = db.connect(dbp)
+        self.addCleanup(conn.close)
         with self.urlopen_ok():
             r = poller.poll(c, conn, collect=False)[0]
         self.assertEqual(r.account_pct, 93.0)

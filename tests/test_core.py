@@ -12,20 +12,20 @@ def cfg(**hub):
 
 class CoreTest(unittest.TestCase):
     def test_upsert_is_idempotent(self):
-        conn = db.connect(":memory:")
+        conn = db.connect(":memory:"); self.addCleanup(conn.close)
         row = UsageDay("a", "claude_code", "2026-12-18", 10.0, 5)
         db.upsert_usage(conn, [row]); row.cost_usd = 12.5; db.upsert_usage(conn, [row])
         self.assertEqual(db.usage_by_device_since(conn, "2026-12-01"), {"a": 12.5})
 
     def test_poll_without_account(self):
-        c = cfg(); conn = db.connect(":memory:")
+        c = cfg(); conn = db.connect(":memory:"); self.addCleanup(conn.close)
         runs = poller.poll(c, conn)
         self.assertEqual(len(runs), 1)
         self.assertIsNone(runs[0].account_pct)
         self.assertEqual(db.latest_poll_run(conn)["local_usd"], 0)
 
     def test_other_pct(self):
-        c = cfg(); conn = db.connect(":memory:")
+        c = cfg(); conn = db.connect(":memory:"); self.addCleanup(conn.close)
         import datetime as dt
         today = dt.date.today().isoformat()
         db.upsert_usage(conn, [UsageDay("a", "claude_code", today, 250.0)])
