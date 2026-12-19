@@ -77,19 +77,20 @@ def cmd_serve(a):
 
 def cmd_push(a):
     from . import agent
-    print(json.dumps(agent.push(_cfg(a)), indent=1))
-    return 0
+    r = agent.push(_cfg(a))
+    print(json.dumps(r, indent=1))
+    return 0 if r.get("ok") else 1
 
 
 def cmd_install(a):
     from . import service
-    print(service.install(_cfg(a), a.what, a.interval))
+    print(service.install(_cfg(a), a.what, a.interval, dry_run=a.dry_run))
     return 0
 
 
 def cmd_uninstall(a):
     from . import service
-    print(service.uninstall(_cfg(a), a.what))
+    print(service.uninstall(_cfg(a), a.what, dry_run=a.dry_run))
     return 0
 
 
@@ -121,9 +122,11 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("install", help="install a background job")
     s.add_argument("what", choices=["poll", "serve", "push"])
     s.add_argument("--interval", type=int, default=300)
+    s.add_argument("--dry-run", action="store_true", help="print the files and commands, change nothing")
     s.set_defaults(fn=cmd_install)
     s = sub.add_parser("uninstall", help="remove a background job")
     s.add_argument("what", choices=["poll", "serve", "push"])
+    s.add_argument("--dry-run", action="store_true", help="print the commands, change nothing")
     s.set_defaults(fn=cmd_uninstall)
     return p
 
