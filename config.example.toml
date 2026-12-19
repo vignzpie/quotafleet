@@ -10,8 +10,13 @@ listen = "127.0.0.1:8787"                     # `usage-poller serve`
 # The account whose limits /usage shows. Poll it from ONE machine only.
 [account]
 id = "default"
-source = "hermes"                             # hermes | none
+source = "hermes"                             # hermes | oauth | none
 hermes_bin = "~/.local/bin/hermes"
+# source = "oauth" reads Claude Code's login READ-ONLY (macOS Keychain "Claude Code-credentials",
+# else ~/.claude/.credentials.json) and calls the usage endpoint. It never refreshes the token:
+# if it expires, open Claude Code once. Responses are cached in <db>.account-cache.json.
+# credentials_file = "~/.claude/.credentials.json"
+# min_interval_s = 120
 
 # Devices the hub collects itself.
 [[devices]]
@@ -32,6 +37,20 @@ name = "Raspberry Pi"
   type = "claude_code"
   dir = "~/claude-logs/pi"
   sync = { host = "user@raspberrypi.local", key = "~/.ssh/id_ed25519", remote_dir = ".claude/projects/" }
+
+# A machine where ccusage runs over ssh (nothing is copied; needs node/npx there).
+# [[devices]]
+# id = "server"
+# name = "Build server"
+#   [[devices.sources]]
+#   type = "claude_code"
+#   ssh_ccusage = { host = "me@server", key = "~/.ssh/id_ed25519", timeout_s = 180 }
+#   # remote_cmd = "node /home/me/ccusage/dist/index.js"   # instead of `npx -y ccusage@VERSION`
+#   [[devices.sources]]
+#   type = "ccusage_agent"                       # any other agent ccusage supports
+#   agent = "codex"                              # codex | opencode | gemini | amp | copilot | ...
+#   env = { CODEX_HOME = "~/.codex" }
+#   ssh_ccusage = { host = "me@server" }
 
 # A machine that pushes its own numbers to the hub (`usage-poller push` on that machine).
 [[devices]]
