@@ -7,8 +7,8 @@ import os
 import tempfile
 import unittest
 
-from usage_poller import cli, config, db, export
-from usage_poller.models import AccountWindow, UsageDay
+from quotafleet import cli, config, db, export
+from quotafleet.models import AccountWindow, UsageDay
 
 try:
     from tests.helpers import RESET, add_run
@@ -162,7 +162,7 @@ class ExportCliTest(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
             cli.main(["--version"])
-        self.assertRegex(out.getvalue(), r"^usage-poller \d+\.\d+\.\d+ \(Python 3\.\d+")
+        self.assertRegex(out.getvalue(), r"^quotafleet \d+\.\d+\.\d+ \(Python 3\.\d+")
 
 
 if __name__ == "__main__":

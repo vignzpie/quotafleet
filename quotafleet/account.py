@@ -3,7 +3,7 @@
 Sources:
   hermes   run `hermes usage --json` (Hermes handles the OAuth token and its refresh)
   oauth    read Claude Code's OAuth access token (read-only) and call the usage endpoint directly
-  statusline  no network: the latest windows `usage-poller statusline` stored from Claude Code's
+  statusline  no network: the latest windows `quotafleet statusline` stored from Claude Code's
               status line JSON (rate_limits); see docs/integrations.md
   none     skip; the dashboard then shows local usage only
 
@@ -50,7 +50,7 @@ KEYCHAIN_SERVICE = "Claude Code-credentials"
 DEFAULT_CREDENTIALS = "~/.claude/.credentials.json"
 DEFAULT_RETRY_AFTER_S = 300
 MAX_RETRY_AFTER_S = 24 * 3600
-RENEW_HINT = "open Claude Code once (any command) so it renews its login; usage-poller never refreshes tokens itself"
+RENEW_HINT = "open Claude Code once (any command) so it renews its login; quotafleet never refreshes tokens itself"
 
 
 class AuthError(RuntimeError):
@@ -345,7 +345,7 @@ def fetch_oauth(acc: AccountCfg, cache_file: str | None = None, now: float | Non
     req = urllib.request.Request(url, headers={
         "Authorization": f"Bearer {token}",
         "anthropic-beta": "oauth-2025-04-20",
-        "User-Agent": f"usage-poller/{__version__}",
+        "User-Agent": f"quotafleet/{__version__}",
         "Accept": "application/json",
     })
     del token
@@ -389,7 +389,7 @@ STATUSLINE_MAX_AGE_S = 1800
 
 
 def fetch_statusline(acc: AccountCfg, cfg=None, now: float | None = None) -> list[AccountWindow]:
-    """Latest stored window of each kind for this account, as captured by `usage-poller statusline`.
+    """Latest stored window of each kind for this account, as captured by `quotafleet statusline`.
 
     No network. Only readings within max_age_s of now are returned; readings from an older capture
     than the newest one are dropped, so all returned windows come from the same moment-ish."""
@@ -398,7 +398,7 @@ def fetch_statusline(acc: AccountCfg, cfg=None, now: float | None = None) -> lis
     if not path:
         raise RuntimeError("account source 'statusline' needs the hub database")
     if path != ":memory:" and not os.path.exists(path):
-        raise RuntimeError("no statusline data yet: add `usage-poller statusline` as Claude Code's statusLine")
+        raise RuntimeError("no statusline data yet: add `quotafleet statusline` as Claude Code's statusLine")
     now = time.time() if now is None else now
     max_age = float(acc.options.get("max_age_s", STATUSLINE_MAX_AGE_S))
     conn = sqlite3.connect(path, timeout=5)
@@ -414,7 +414,7 @@ def fetch_statusline(acc: AccountCfg, cfg=None, now: float | None = None) -> lis
         conn.close()
     latest: dict[str, tuple] = {r[0]: r for r in rows}
     if not latest:
-        raise RuntimeError("no statusline data yet: add `usage-poller statusline` as Claude Code's statusLine")
+        raise RuntimeError("no statusline data yet: add `quotafleet statusline` as Claude Code's statusLine")
     def _ts(r):
         return dt.datetime.fromisoformat(r[3].replace("Z", "+00:00")).timestamp()
     newest = max(_ts(r) for r in latest.values())

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""usage-poller: how much of your Claude weekly limit did your *other* devices use?
+"""quotafleet: how much of your Claude weekly limit did your *other* devices use?
 
 Each run:
   1. reads the account-wide weekly % from `hermes usage --json` (the same numbers /usage shows),
@@ -213,7 +213,7 @@ def export():
         by_day[d] = {"date": d, "at": r["ts"], "account_pct": r["account_pct"], "local_pct": r["local_pct"],
                      "other_pct": r["other_pct"], "local_usd": r["local_usd"], "limit_usd": r["limit_usd"]}
     out = {"rows": [by_day[k] for k in sorted(by_day)],
-           "meta": [{"label": "how", "value": "Latest usage-poller snapshot per day: account-wide weekly % from "
+           "meta": [{"label": "how", "value": "Latest quotafleet snapshot per day: account-wide weekly % from "
                      "`hermes usage --json`, local usage from ccusage (Claude Code on each device) and Hermes "
                      "state.db files."},
                     {"label": "poll.py", "value": open(__file__).read()}]}

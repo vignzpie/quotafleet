@@ -1,4 +1,4 @@
-"""Command line. `python -m usage_poller <command>` or `usage-poller <command>`."""
+"""Command line. `python -m quotafleet <command>` or `quotafleet <command>`."""
 from __future__ import annotations
 
 import argparse
@@ -95,7 +95,7 @@ def cmd_headroom(a):
     if a.json:
         print(json.dumps(rows, indent=1))
     elif not known:
-        print("no account usage known yet; run: usage-poller poll")
+        print("no account usage known yet; run: quotafleet poll")
     else:
         b = known[0]
         extra = [f"resets {analytics._fmt(b['resets_at'], cfg)}" if b["resets_at"] else None,
@@ -158,7 +158,7 @@ def cmd_export(a):
 def version_text() -> str:
     import platform
     import sqlite3
-    return (f"usage-poller {__version__} (Python {platform.python_version()}, SQLite {sqlite3.sqlite_version}, "
+    return (f"quotafleet {__version__} (Python {platform.python_version()}, SQLite {sqlite3.sqlite_version}, "
             f"{platform.system() or sys.platform})")
 
 
@@ -168,7 +168,7 @@ def cmd_mcp(a):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="usage-poller", description="Track Claude subscription usage across devices.")
+    p = argparse.ArgumentParser(prog="quotafleet", description="Track Claude subscription usage across devices.")
     p.add_argument("--config", help="path to config.toml")
     p.add_argument("--version", action="version", version=version_text())
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -210,7 +210,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dry-run", action="store_true", help="print the commands, change nothing")
     s.set_defaults(fn=cmd_uninstall)
     s = sub.add_parser("init", help="write a starter config for this machine")
-    s.add_argument("--path", help="where to write (default ~/.config/usage-poller/config.toml)")
+    s.add_argument("--path", help="where to write (default ~/.config/quotafleet/config.toml)")
     s.add_argument("--yes", "-y", action="store_true", help="accept detected defaults, ask nothing")
     s.add_argument("--force", action="store_true", help="overwrite an existing file")
     s.add_argument("--hub", action="store_true", help="this machine is the hub: generate an ingest token")

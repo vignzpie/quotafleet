@@ -8,7 +8,7 @@ import tempfile
 import threading
 import unittest
 
-from usage_poller import db, server
+from quotafleet import db, server
 
 NOW = dt.datetime(2026, 12, 19, 12, 0, tzinfo=dt.timezone.utc)
 INGEST = "s3cret-ingest"
@@ -284,14 +284,14 @@ class ServerTest(unittest.TestCase):
                             r'(-?[0-9.eE+-]+|NaN|[+-]Inf)$')
         for line in text.strip().splitlines():
             if line.startswith("#"):
-                self.assertRegex(line, r"^# (HELP|TYPE) usage_poller_\w+ .+$")
+                self.assertRegex(line, r"^# (HELP|TYPE) quotafleet_\w+ .+$")
             else:
                 self.assertRegex(line, sample)
-        for name in ["usage_poller_account_pct", "usage_poller_local_pct", "usage_poller_other_pct",
-                     "usage_poller_forecast_hours_to_100"]:
+        for name in ["quotafleet_account_pct", "quotafleet_local_pct", "quotafleet_other_pct",
+                     "quotafleet_forecast_hours_to_100"]:
             self.assertIn(f"# TYPE {name} gauge", text)
-        self.assertRegex(text, r'usage_poller_account_pct\{account="default"\} \d')
-        self.assertRegex(text, r'usage_poller_device_week_usd\{account="default",device="laptop"\} \d')
+        self.assertRegex(text, r'quotafleet_account_pct\{account="default"\} \d')
+        self.assertRegex(text, r'quotafleet_device_week_usd\{account="default",device="laptop"\} \d')
 
     # ----- ingest
     def _payload(self, dev="pushy"):
@@ -393,7 +393,7 @@ class ServerTest(unittest.TestCase):
 
 class NoIngestTokenTest(unittest.TestCase):
     def setUp(self):
-        os.environ.pop("USAGE_POLLER_TOKEN", None)
+        os.environ.pop("QUOTAFLEET_TOKEN", None)
         self.s = _Srv()
 
     def tearDown(self):
@@ -406,7 +406,7 @@ class NoIngestTokenTest(unittest.TestCase):
 
 class DeviceTokenTest(unittest.TestCase):
     def setUp(self):
-        os.environ.pop("USAGE_POLLER_TOKEN", None)
+        os.environ.pop("QUOTAFLEET_TOKEN", None)
         self.s = _Srv(device_tokens={"work-laptop": "wl-token", "desktop": "dt-token"})
 
     def tearDown(self):
@@ -490,7 +490,7 @@ class BindWarningTest(unittest.TestCase):
         self.assertEqual(server.bind_warnings(server.demo_config(":memory:", read_token="x"), "0.0.0.0"), [])
 
     def test_default_listen_is_loopback(self):
-        from usage_poller import config
+        from quotafleet import config
         self.assertTrue(config.load(data={}).listen.startswith("127.0.0.1:"))
 
 
@@ -505,7 +505,7 @@ class StatusFallbackTest(unittest.TestCase):
         self.assertEqual(len(st["devices"]), len(server.DEMO_DEVICES))
         self.assertTrue(all(d["stale"] for d in st["devices"]))
         self.assertEqual(server.weeks(conn, cfg, "default"), [])
-        self.assertIn("# TYPE usage_poller_account_pct gauge", server.metrics_text(conn, cfg))
+        self.assertIn("# TYPE quotafleet_account_pct gauge", server.metrics_text(conn, cfg))
         conn.close()
 
 

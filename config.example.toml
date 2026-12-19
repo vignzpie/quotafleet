@@ -1,11 +1,11 @@
-# usage-poller config. Copy to config.toml (or ~/.config/usage-poller/config.toml) and edit.
+# quotafleet config. Copy to config.toml (or ~/.config/quotafleet/config.toml) and edit.
 
 [hub]
-db = "~/.local/share/usage-poller/usage.db"   # the one shared SQLite DB
+db = "~/.local/share/quotafleet/usage.db"   # the one shared SQLite DB
 timezone = "America/New_York"                     # days are grouped in this timezone
 limit_usd = 1950                              # your weekly limit in API-equivalent $, or "auto" (calibrate from data)
-listen = "127.0.0.1:8787"                     # `usage-poller serve`
-# ingest_token = "change-me"                  # set to let remote devices push (or env USAGE_POLLER_TOKEN)
+listen = "127.0.0.1:8787"                     # `quotafleet serve`
+# ingest_token = "change-me"                  # set to let remote devices push (or env QUOTAFLEET_TOKEN)
 # read_token = "..."                          # require a token for the dashboard/API (do set it on 0.0.0.0)
 # max_devices = 50                            # cap on devices created by pushes
 # accept_account_windows = false              # true: store account windows sent by `[agent] account = true`
@@ -55,7 +55,7 @@ name = "Raspberry Pi"
 #   env = { CODEX_HOME = "~/.codex" }
 #   ssh_ccusage = { host = "me@server" }
 
-# A machine that pushes its own numbers to the hub (`usage-poller push` on that machine).
+# A machine that pushes its own numbers to the hub (`quotafleet push` on that machine).
 [[devices]]
 id = "work-laptop"
 name = "Work laptop"
@@ -79,10 +79,10 @@ forecast_warn_hours = 24
 # early_reset_points = 20       # account % drop before resets_at
 # anomaly_lookback_hours = 24
 
-# On a pushing device only (`usage-poller push`, or `usage-poller install push`):
+# On a pushing device only (`quotafleet push`, or `quotafleet install push`):
 # [agent]
 # hub_url = "http://hub.local:8787"
 # device = "work-laptop"                      # its [[devices]] entry (remote = true) in this file
 # days = 35                                   # re-send this many days each push (rows are upserted)
 # account = false                             # true: also poll [account] here and send its windows
-# token = "..."                               # the hub's ingest_token (or env USAGE_POLLER_TOKEN)
+# token = "..."                               # the hub's ingest_token (or env QUOTAFLEET_TOKEN)

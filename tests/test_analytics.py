@@ -2,7 +2,7 @@ import datetime as dt
 import unittest
 from unittest import mock
 
-from usage_poller import analytics, config, db
+from quotafleet import analytics, config, db
 
 try:
     from tests.helpers import RESET, T0, add_run, make_cfg, series
@@ -169,7 +169,7 @@ class CalibrateTest(unittest.TestCase):
         self.assertEqual(cal["confidence"], "high")          # 10 stretches that agree well enough
         self.assertTrue(cal["stored"])
         self.assertAlmostEqual(db.get_setting(self.conn, "calibrated_limit_usd"), 1310.0, delta=1)
-        from usage_poller import poller
+        from quotafleet import poller
         self.assertAlmostEqual(poller.effective_limit(cfg, self.conn), 1310.0, delta=1)
 
     def test_few_stretches_not_stored(self):
@@ -208,7 +208,7 @@ class CalibrateTest(unittest.TestCase):
         self.assertEqual((cal["n"], cal["confidence"]), (10, "high"))
 
     def test_whole_finished_week_counts(self):
-        from usage_poller.models import UsageDay
+        from quotafleet.models import UsageDay
         old = RESET - dt.timedelta(days=7)
         start = old - dt.timedelta(days=7)
         # polled from 1 h after the week start to 1 h before its reset; finished at 50%
@@ -230,7 +230,7 @@ class CalibrateTest(unittest.TestCase):
         self.assertEqual((cal["n_weeks"], cal["n_stretches"], cal["lower_bound_usd"]), (0, 1, None))
 
     def test_never_below_physical_lower_bound(self):
-        from usage_poller.models import UsageDay
+        from quotafleet.models import UsageDay
         cfg = make_cfg(limit="auto")
         old = RESET - dt.timedelta(days=7)
         add_run(self.conn, old - dt.timedelta(days=7) + H, 0.0, 0.0, resets=old)
@@ -342,7 +342,7 @@ class AlertsTest(unittest.TestCase):
         self.conn = db.connect(":memory:")
         self.addCleanup(self.conn.close)
         self.cfg = make_cfg(alerts={"thresholds": [50, 75, 90], "notify": ["stdout"], "forecast_warn_hours": 24})
-        self.p = mock.patch("usage_poller.alerts.send", return_value=[])
+        self.p = mock.patch("quotafleet.alerts.send", return_value=[])
         self.send = self.p.start()
         self.addCleanup(self.p.stop)
 
@@ -383,7 +383,7 @@ class AlertsTest(unittest.TestCase):
         self.assertEqual(analytics.check_alerts(self.conn, self.cfg, now=T0 + 1.5 * H), [])
 
     def test_accepts_pollrun_objects_and_logs(self):
-        from usage_poller.models import PollRun
+        from quotafleet.models import PollRun
         run = PollRun(ts=T0.isoformat(), account="default", week_start=None, resets_at=RESET.isoformat(),
                       account_pct=95.0, local_usd=0, limit_usd=1000, local_pct=0, other_pct=95.0)
         db.insert_poll_run(self.conn, run)
@@ -425,10 +425,10 @@ class StatusWeeksReportTest(unittest.TestCase):
         self.assertIsNone(st["latest"])
         self.assertEqual(st["limit_source"], "default")
         self.assertEqual(st["limit_usd"], 1950.0)
-        self.assertEqual(analytics.report_text(self.conn, self.cfg), "No polls yet. Run: usage-poller poll")
+        self.assertEqual(analytics.report_text(self.conn, self.cfg), "No polls yet. Run: quotafleet poll")
 
     def test_status_full(self):
-        from usage_poller.models import AccountWindow, UsageDay
+        from quotafleet.models import AccountWindow, UsageDay
         db.set_setting(self.conn, "calibrated_limit_usd", 1500)
         db.upsert_device(self.conn, "mac", "MacBook", "collected", seen_at=(T0 - 0.1 * H).isoformat())
         db.upsert_device(self.conn, "pi", "Pi", "collected", seen_at=(T0 - 1 * H).isoformat())
@@ -486,7 +486,7 @@ class StatusWeeksReportTest(unittest.TestCase):
         self.assertEqual(len(analytics.weeks(self.conn, self.cfg, limit=1)), 1)
 
     def test_weeks_local_only_from_known_reset(self):
-        from usage_poller.models import UsageDay
+        from quotafleet.models import UsageDay
         series(self.conn, T0, 60, [5.0, 6.0], [1, 2])      # current week (reset Dec 17 19:00), polled
         db.upsert_usage(self.conn, [
             UsageDay("laptop", "claude_code", "2026-12-12", 10.0),   # week ending Dec 17: covered by polls
@@ -509,7 +509,7 @@ class StatusWeeksReportTest(unittest.TestCase):
         self.assertEqual(len(analytics.weeks(self.conn, self.cfg, limit=2)), 2)
 
     def test_weeks_reset_from_account_windows_only(self):
-        from usage_poller.models import AccountWindow, UsageDay
+        from quotafleet.models import AccountWindow, UsageDay
         db.insert_account_windows(self.conn, [AccountWindow(T0.isoformat(), "week", 5, RESET.isoformat())])
         db.upsert_usage(self.conn, [UsageDay("laptop", "claude_code", "2026-12-09", 3.0)])
         ws = analytics.weeks(self.conn, self.cfg)
@@ -517,7 +517,7 @@ class StatusWeeksReportTest(unittest.TestCase):
                          [("2026-12-03T19:00:00+00:00", "2026-12-10T19:00:00+00:00")])
 
     def test_weeks_configured_reset_and_iso_fallback(self):
-        from usage_poller.models import UsageDay
+        from quotafleet.models import UsageDay
         db.upsert_usage(self.conn, [UsageDay("laptop", "claude_code", "2026-12-09", 3.0),    # a Wednesday
                                     UsageDay("laptop", "claude_code", "2026-12-10", 4.0)])   # a Thursday
         cfg = make_cfg()
@@ -564,7 +564,7 @@ class HeadroomTest(unittest.TestCase):
         self.assertEqual([h["account"] for h in st["headroom"]], ["c", "b", "a", "d"])
 
     def test_account_windows_newer_than_polls(self):
-        from usage_poller.models import AccountWindow
+        from quotafleet.models import AccountWindow
         add_run(self.conn, T0, 50.0, account="a")
         db.insert_account_windows(self.conn, [AccountWindow((T0 + H).isoformat(), "week", 55.0, RESET.isoformat(),
                                                             account="a")])

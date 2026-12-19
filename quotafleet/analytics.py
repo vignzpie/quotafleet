@@ -737,7 +737,7 @@ def status(conn, cfg, account: str = "default", *, now: dt.datetime | None = Non
 
 # ---------- headroom ----------
 
-HEADROOM_FULL_PCT = 95.0     # `usage-poller headroom` exits non-zero when every account is at least this full
+HEADROOM_FULL_PCT = 95.0     # `quotafleet headroom` exits non-zero when every account is at least this full
 
 
 def _account_now(conn, account: str) -> dict | None:
@@ -872,13 +872,13 @@ def _fmt(ts: str | None, cfg) -> str:
 
 
 def report_text(conn, cfg, account: str = "default", *, now: dt.datetime | None = None) -> str:
-    """Human-readable summary for `usage-poller report`. Every number comes from one snapshot, so
+    """Human-readable summary for `quotafleet report`. Every number comes from one snapshot, so
     the device lines add up to "Known devices" and "Other" = account % - known %."""
     now = _now(now)
     st = status(conn, cfg, account, now=now)
     r, s = st["latest"], st["snapshot"]
     if not r and s["account_pct_ts"] is None and not s["local_usd"]:
-        return "No polls yet. Run: usage-poller poll"
+        return "No polls yet. Run: quotafleet poll"
     L = [f"[{account}] as of {_fmt(s['now'], cfg)}, resets {_fmt(s['resets_at'], cfg)}"]
     if s["account_pct"] is not None:
         acc = f"{s['account_pct']:.0f}% as of {s['account_pct_age']}"

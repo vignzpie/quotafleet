@@ -7,7 +7,7 @@ import json
 import time
 import unittest
 
-from usage_poller import analytics, db
+from quotafleet import analytics, db
 
 try:
     from tests.helpers import make_cfg

@@ -1,4 +1,4 @@
-# Only pyproject.toml, README.md, usage_poller/, package*.json and docker/ are needed.
+# Only pyproject.toml, README.md, quotafleet/, package*.json and docker/ are needed.
 .git
 .github
 **/__pycache__

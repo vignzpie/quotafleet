@@ -31,7 +31,7 @@ def _post(url: str, body: bytes, headers: dict[str, str]) -> None:
     if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
         raise ValueError(f"refusing non-http(s) url {url!r}")
     req = urllib.request.Request(url, data=body, method="POST",
-                                 headers={"User-Agent": "usage-poller", **headers})
+                                 headers={"User-Agent": "quotafleet", **headers})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
         resp.read()
 

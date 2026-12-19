@@ -22,11 +22,11 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Byte-compile
-        run: python -m compileall -q usage_poller tests
+        run: python -m compileall -q quotafleet tests
       - name: CLI smoke test
         run: |
-          python -m usage_poller --help
-          python -m usage_poller init --help
+          python -m quotafleet --help
+          python -m quotafleet init --help
       - name: Unit tests
         run: python -W error::ResourceWarning -m unittest discover -s tests -v
 
@@ -49,13 +49,13 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           python -m venv venv
-          venv/bin/pip install dist/usage_poller-*.whl
-          venv/bin/usage-poller --help
-          venv/bin/usage-poller --version
-          venv/bin/usage-poller init --yes --path "$RUNNER_TEMP/cfg/config.toml"
+          venv/bin/pip install dist/quotafleet-*.whl
+          venv/bin/quotafleet --help
+          venv/bin/quotafleet --version
+          venv/bin/quotafleet init --yes --path "$RUNNER_TEMP/cfg/config.toml"
           venv/bin/python - <<'PY'
-          import os, usage_poller, usage_poller.server as s
-          assert not usage_poller.__file__.startswith(os.environ["GITHUB_WORKSPACE"]), usage_poller.__file__
+          import os, quotafleet, quotafleet.server as s
+          assert not quotafleet.__file__.startswith(os.environ["GITHUB_WORKSPACE"]), quotafleet.__file__
           for f in ("index.html", "app.js", "style.css"):
               assert os.path.isfile(os.path.join(s.WEB_DIR, f)), f"{f} missing from the wheel"
           print("web assets ok:", s.WEB_DIR)
@@ -72,12 +72,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build the image
-        run: docker build -t usage-poller:ci .
+        run: docker build -t quotafleet:ci .
       - name: Smoke test
         run: |
-          docker run --rm --entrypoint sh usage-poller:ci -c 'usage-poller --version && ccusage --version'
+          docker run --rm --entrypoint sh quotafleet:ci -c 'quotafleet --version && ccusage --version'
           printf '[hub]\ntimezone = "UTC"\n[account]\nsource = "none"\n[alerts]\nnotify = []\n' > "$RUNNER_TEMP/config.toml"
-          docker run -d --name up -p 127.0.0.1:18787:8787 -v "$RUNNER_TEMP/config.toml:/config/config.toml:ro" usage-poller:ci
+          docker run -d --name up -p 127.0.0.1:18787:8787 -v "$RUNNER_TEMP/config.toml:/config/config.toml:ro" quotafleet:ci
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:18787/healthz && break; sleep 1; done
           curl -fsS -o /dev/null http://127.0.0.1:18787/
           docker logs up

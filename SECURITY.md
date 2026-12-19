@@ -6,7 +6,7 @@ Please report security issues **privately** through GitHub's private vulnerabili
 open this repository's **Security** tab and choose **Report a vulnerability**. Please don't open a
 public issue for anything that could be exploited.
 
-Include what you found, how to reproduce it, and the version (`usage-poller --version`). You
+Include what you found, how to reproduce it, and the version (`quotafleet --version`). You
 should get an answer within a week. Fixes are released as soon as they're ready and credited in
 the changelog unless you'd rather stay anonymous.
 
@@ -14,12 +14,12 @@ Only the latest release gets security fixes.
 
 ## Threat model
 
-usage-poller is built for **one person** tracking their own Claude subscription across their own
+quotafleet is built for **one person** tracking their own Claude subscription across their own
 machines:
 
 - **The hub**: one machine (a laptop, a home server or a Pi) that holds the SQLite database and
-  runs `usage-poller serve` (dashboard, JSON API, `/metrics`, optional ingest API).
-- **Pushing devices**: machines that run `usage-poller push` and send their daily totals to the
+  runs `quotafleet serve` (dashboard, JSON API, `/metrics`, optional ingest API).
+- **Pushing devices**: machines that run `quotafleet push` and send their daily totals to the
   hub's ingest API over the LAN, a VPN, or HTTPS.
 - **Local tools**: the status line command and the MCP server run on the same machine as the
   database and only read it.
@@ -56,7 +56,7 @@ Out of scope:
 
 ## What is stored
 
-The hub's SQLite database (default `~/.local/share/usage-poller/usage.db`) holds:
+The hub's SQLite database (default `~/.local/share/quotafleet/usage.db`) holds:
 
 - per device, source and local date: API-equivalent cost, token counts, session counts and cost
   per model;
@@ -67,7 +67,7 @@ The hub's SQLite database (default `~/.local/share/usage-poller/usage.db`) holds
 
 It holds **no prompts, no conversation content, no file names from your projects and no
 credentials**. Pushing devices send only those aggregates. If the hub can't be reached, payloads
-are spooled in `~/.local/state/usage-poller/spool/` (directory `0700`, files `0600`).
+are spooled in `~/.local/state/quotafleet/spool/` (directory `0700`, files `0600`).
 
 The `oauth` account source caches the last usage response in `<db>.account-cache.json` (mode
 `0600`). It holds the response only, never the token.
@@ -77,7 +77,7 @@ The `oauth` account source caches the last usage response in `<db>.account-cache
 | Token | Where it lives | Where it goes |
 |---|---|---|
 | Claude Code OAuth token (`oauth` account source) | Claude Code's Keychain item or `~/.claude/.credentials.json`, read-only | Only in the `Authorization` header of the request to Anthropic's usage endpoint over verified HTTPS. Never logged, cached, stored in the DB, pushed or refreshed. Redirects are not followed, and error messages never include it. |
-| `[hub] ingest_token` / `[agent] token` / `$USAGE_POLLER_TOKEN` | The hub's and each device's config file (`init` writes it `0600`) | Only in the `Authorization: Bearer` header of a push. Compared in constant time. Redirects are not followed (the token would go to the new location); https certificates are verified. |
+| `[hub] ingest_token` / `[agent] token` / `$QUOTAFLEET_TOKEN` | The hub's and each device's config file (`init` writes it `0600`) | Only in the `Authorization: Bearer` header of a push. Compared in constant time. Redirects are not followed (the token would go to the new location); https certificates are verified. |
 | `[hub.device_tokens]` | The hub's config, and the matching device's `[agent] token` | Same as the ingest token, but each one only pushes as its own device. |
 | `[hub] read_token` | The hub's config | From your browser or Prometheus to the hub. `?token=` is accepted once and answered with an `HttpOnly; SameSite=Strict; Path=/` cookie (`Secure` behind an https proxy that sets `X-Forwarded-Proto`, or with `[hub] cookie_secure = true`). The cookie holds an HMAC derived from the token, not the token itself. The token is removed from the address bar and redacted from request logs, and it's never sent back in a response. |
 
@@ -87,6 +87,6 @@ To rotate a token, change it in the config files and restart `serve` (and update
 
 1. Keep `listen = "127.0.0.1:8787"` unless other machines must reach it.
 2. If you bind to `0.0.0.0`, set `read_token`, and prefer a VPN or an HTTPS reverse proxy.
-3. Generate tokens with `usage-poller init --hub` (random, 32 bytes) rather than inventing them.
+3. Generate tokens with `quotafleet init --hub` (random, 32 bytes) rather than inventing them.
 4. Leave `accept_account_windows` off unless a pushing device really is the one polling the account.
 5. Keep `max_devices` close to the number of devices you have.

@@ -4,10 +4,10 @@ import subprocess
 import unittest
 from unittest import mock
 
-from usage_poller import config, db, poller, sources
-from usage_poller.sources import ccusage
-from usage_poller.sources.ccusage_agent import CcusageAgentSource
-from usage_poller.sources.claude_code import ClaudeCodeSource
+from quotafleet import config, db, poller, sources
+from quotafleet.sources import ccusage
+from quotafleet.sources.ccusage_agent import CcusageAgentSource
+from quotafleet.sources.claude_code import ClaudeCodeSource
 
 FIX = os.path.join(os.path.dirname(__file__), "fixtures")
 
@@ -173,7 +173,7 @@ class CcusageAgentTest(unittest.TestCase):
 
 class HostValidationTest(unittest.TestCase):
     def test_rejects_option_like_hosts(self):
-        from usage_poller.sources.ccusage import check_host, ssh_command
+        from quotafleet.sources.ccusage import check_host, ssh_command
         for bad in ["-oProxyCommand=touch /tmp/x", "", "a b"]:
             with self.assertRaises(ValueError):
                 check_host(bad)

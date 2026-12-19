@@ -1,14 +1,14 @@
 # Configuration reference
 
-One TOML file describes the hub, the account, and every device. `usage-poller init` writes a
+One TOML file describes the hub, the account, and every device. `quotafleet init` writes a
 starter one; [`config.example.toml`](../config.example.toml) shows everything with comments.
 
 **Where it's read from** (first match wins):
 
 1. `--config PATH`
-2. `$USAGE_POLLER_CONFIG`
+2. `$QUOTAFLEET_CONFIG`
 3. `./config.toml`
-4. `~/.config/usage-poller/config.toml`
+4. `~/.config/quotafleet/config.toml`
 
 Paths accept `~` and `$VARS`. The same file format is used on the hub and on pushing devices;
 a pushing device just has an `[agent]` table and usually only its own `[[devices]]` entry.
@@ -19,12 +19,12 @@ a pushing device just has an `[agent]` table and usually only its own `[[devices
 
 | Key | Default | Meaning |
 |---|---|---|
-| `db` | `~/.local/share/usage-poller/usage.db` | The SQLite database. Lives on the hub only. |
+| `db` | `~/.local/share/quotafleet/usage.db` | The SQLite database. Lives on the hub only. |
 | `timezone` | `"UTC"` | IANA zone (e.g. `"Europe/Berlin"`). Daily usage is grouped by local date in this zone, on every device. |
-| `limit_usd` | `1950` | Your weekly limit in API-equivalent dollars, or `"auto"` to use the calibrated estimate (see `usage-poller calibrate`). |
+| `limit_usd` | `1950` | Your weekly limit in API-equivalent dollars, or `"auto"` to use the calibrated estimate (see `quotafleet calibrate`). |
 | `default_limit_usd` | `1950` (or `limit_usd` if numeric) | Used while `limit_usd = "auto"` has no estimate yet. |
-| `listen` | `"127.0.0.1:8787"` | Address for `usage-poller serve`. Use `0.0.0.0:8787` (or a reverse proxy) only if other machines must reach it. |
-| `ingest_token` | unset | Enables `POST /api/ingest` for pushing devices. Without it the endpoint returns 404. Env fallback: `USAGE_POLLER_TOKEN`. |
+| `listen` | `"127.0.0.1:8787"` | Address for `quotafleet serve`. Use `0.0.0.0:8787` (or a reverse proxy) only if other machines must reach it. |
+| `ingest_token` | unset | Enables `POST /api/ingest` for pushing devices. Without it the endpoint returns 404. Env fallback: `QUOTAFLEET_TOKEN`. |
 | `week_reset` | unset | When no reset time is known yet (no account polled), past weeks in the history are cut at this local weekday and time, e.g. `"thu 00:30"`. Unset: ISO weeks (Monday 00:00). Once Anthropic's `resets_at` is known it is used instead. |
 | `read_token` | unset | If set, every dashboard/API request except `/healthz` needs it (`Authorization: Bearer …`, or `?token=…` once, which sets a cookie). |
 | `max_devices` | `50` | At most this many devices may be created by pushes. Devices declared in `[[devices]]` with `remote = true` don't count. Further new device ids get HTTP 403. |
@@ -143,26 +143,26 @@ Besides these, the first poll after a weekly reset sends a summary of the week t
 | `device` | required | The `[[devices]]` id in this file to collect and push. |
 | `days` | `35` | How many days to re-send each time. Rows are upserted on the hub, so overlap is harmless and late-arriving logs get picked up. |
 | `account` | `false` | `true`: also fetch `[account]` here and send its windows (for when this device, not the hub, is the one polling the account). The hub stores them only with `[hub] accept_account_windows = true`. |
-| `token` | `[hub].ingest_token`, then `$USAGE_POLLER_TOKEN` | The hub's ingest token. |
+| `token` | `[hub].ingest_token`, then `$QUOTAFLEET_TOKEN` | The hub's ingest token. |
 
-If the hub can't be reached, the payload is kept in `~/.local/state/usage-poller/spool/`
+If the hub can't be reached, the payload is kept in `~/.local/state/quotafleet/spool/`
 (`$XDG_STATE_HOME` respected, at most 200 files) and sent, oldest first, on the next push.
 
 ## Environment variables
 
 | Variable | Meaning |
 |---|---|
-| `USAGE_POLLER_CONFIG` | Config path (after `--config`). |
-| `USAGE_POLLER_TOKEN` | Ingest token, if not in the file. Background jobs don't inherit your shell, so prefer the file (it's written `0600`) for jobs. |
+| `QUOTAFLEET_CONFIG` | Config path (after `--config`). |
+| `QUOTAFLEET_TOKEN` | Ingest token, if not in the file. Background jobs don't inherit your shell, so prefer the file (it's written `0600`) for jobs. |
 | `XDG_STATE_HOME` | Base for the push spool (default `~/.local/state`). |
 
 ## Files
 
 | Path | What |
 |---|---|
-| `~/.config/usage-poller/config.toml` | Default config. |
-| `~/.local/share/usage-poller/usage.db` | Hub database (`[hub] db`). |
-| `~/.local/state/usage-poller/<job>.log` | Logs of installed background jobs. |
-| `~/.local/state/usage-poller/spool/` | Unsent pushes. |
-| `~/Library/LaunchAgents/io.github.usage-poller.<job>.plist` | macOS jobs (`usage-poller install`). |
-| `~/.config/systemd/user/usage-poller-<job>.{service,timer}` | Linux jobs. |
+| `~/.config/quotafleet/config.toml` | Default config. |
+| `~/.local/share/quotafleet/usage.db` | Hub database (`[hub] db`). |
+| `~/.local/state/quotafleet/<job>.log` | Logs of installed background jobs. |
+| `~/.local/state/quotafleet/spool/` | Unsent pushes. |
+| `~/Library/LaunchAgents/io.github.quotafleet.<job>.plist` | macOS jobs (`quotafleet install`). |
+| `~/.config/systemd/user/quotafleet-<job>.{service,timer}` | Linux jobs. |

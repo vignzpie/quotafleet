@@ -1,4 +1,4 @@
-/* usage-poller dashboard. Plain JS, no dependencies, no external requests.
+/* quotafleet dashboard. Plain JS, no dependencies, no external requests.
  * Talks only to this server's /api/*. Charts are inline SVG built here.
  * Note: the page runs under a strict CSP (no inline styles/scripts), so styles are set
  * through classes or element.style, never through style="" attributes. */
@@ -441,7 +441,7 @@ function renderHeadline() {
       $("pct").textContent = "–";
       renderGauge(null, null);
       fc.textContent = state.errors.status ? "No data — the server couldn't be reached." : "No polls yet.";
-      clear(reset, "Run ", code("usage-poller poll"), " (or install the background job with ", code("usage-poller install poll"), ") and this page fills in within a minute.");
+      clear(reset, "Run ", code("quotafleet poll"), " (or install the background job with ", code("quotafleet install poll"), ") and this page fills in within a minute.");
       clear(split);
     }
     note.textContent = st && st.limit_usd ? `100% ≈ ${fmtUsd(st.limit_usd)} (${st.limit_source || "configured"})` : "";
@@ -563,7 +563,7 @@ function renderWeekChart() {
   const wk = weekInfo(st);
   $("h-chart").textContent = wk.basis === "rolling" ? "Last 7 days, by device" : "This week, by device";
   if (!st || !wk.start) {
-    clear(box, emptyState("Nothing to chart yet", ["The chart fills in once devices report usage or ", code("usage-poller poll"), " has run."]));
+    clear(box, emptyState("Nothing to chart yet", ["The chart fills in once devices report usage or ", code("quotafleet poll"), " has run."]));
     return;
   }
   if (state.errors.runs) { clear(box, errorNote("Couldn't load this week's polls: " + state.errors.runs)); return; }
@@ -727,7 +727,7 @@ function renderDevices() {
   const devs = (st && st.devices) || [];
   if (!devs.length) {
     clear(box, state.errors.status ? errorNote("Device list unavailable.")
-      : emptyState("No devices yet", ["Add ", code("[[devices]]"), " to config.toml, or push from another machine with ", code("usage-poller push"), "."]));
+      : emptyState("No devices yet", ["Add ", code("[[devices]]"), " to config.toml, or push from another machine with ", code("quotafleet push"), "."]));
     return;
   }
   const limit = num(st.limit_usd) || 0;

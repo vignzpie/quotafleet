@@ -1,4 +1,4 @@
-# usage-poller
+# quotafleet
 
 Track your Claude subscription's weekly limit across every machine you use — and see how much
 of it went to **other devices and the web**, the part no local tool can see.
@@ -11,7 +11,7 @@ Anthropic shows one number for the whole account: *"you've used 62% of this week
 like [ccusage](https://github.com/ryoppippi/ccusage) show what *this* machine spent, in
 API-equivalent dollars. Neither tells you where the rest went.
 
-usage-poller puts both in one place:
+quotafleet puts both in one place:
 
 ```
 other devices + web  =  account-wide weekly %  −  known local usage ($) ÷ weekly limit ($)
@@ -33,12 +33,12 @@ alerts you before you do.
   collected devices                  │
  ┌──────────────────┐        ┌───────┴──────────────────────┐        pushing devices
  │ this machine     │ local  │             HUB              │  HTTPS  ┌──────────────────┐
- │ ~/.claude logs   ├───────►│  usage-poller poll  (timer)  │◄────────┤ work laptop      │
- └──────────────────┘ files  │  usage-poller serve (:8787)  │  POST   │ usage-poller push│
+ │ ~/.claude logs   ├───────►│  quotafleet poll  (timer)  │◄────────┤ work laptop      │
+ └──────────────────┘ files  │  quotafleet serve (:8787)  │  POST   │ quotafleet push│
  ┌──────────────────┐        │                              │ /api/   └──────────────────┘
  │ home server / Pi │ rsync  │  usage.db (SQLite)           │ ingest  ┌──────────────────┐
  │                  ├───────►│   devices · usage_daily ·    │◄────────┤ cloud VM         │
- └──────────────────┘ or ssh │   account_windows · runs     │ Bearer  │ usage-poller push│
+ └──────────────────┘ or ssh │   account_windows · runs     │ Bearer  │ quotafleet push│
                              └───────┬──────────────────────┘ token   └──────────────────┘
                                      │
                             dashboard · JSON API · /metrics · alerts
@@ -46,7 +46,7 @@ alerts you before you do.
 
 - **Collected devices**: the hub reads their logs itself — local folders, logs copied with rsync
   over ssh, or ccusage run remotely over ssh.
-- **Pushing devices** (agent mode): run `usage-poller push` on a timer and send their daily rows to
+- **Pushing devices** (agent mode): run `quotafleet push` on a timer and send their daily rows to
   the hub's ingest API. Good for laptops that come and go, or machines the hub can't ssh into.
 - **The account** is polled by one machine (normally the hub) through
   Hermes or Claude Code's existing login.
@@ -59,23 +59,23 @@ model. Never prompts, never transcripts, never credentials.
 Python 3.11+, no dependencies from PyPI. `node` is needed wherever ccusage runs.
 
 ```bash
-pipx install git+https://github.com/<owner>/usage-poller     # or: pip install git+https://...
-usage-poller --version
+pipx install git+https://github.com/vignzpie/quotafleet     # or: pip install git+https://...
+quotafleet --version
 ```
 
 From a checkout: `pip install .` (or `pip install -e .` to hack on it, or skip installing and run
-`python -m usage_poller ...`). ccusage is taken from `node_modules/.bin` in a checkout after the
+`python -m quotafleet ...`). ccusage is taken from `node_modules/.bin` in a checkout after the
 optional `npm ci` (which pins it), else `ccusage` on `PATH`, else `npx -y ccusage@<pinned>`.
 Docker: `docker compose up -d --build`, see [docs/deploy.md](docs/deploy.md#3-docker).
 
 ## Quick start
 
 ```bash
-usage-poller init           # detects ~/.claude, ~/.hermes, ~/.codex; writes ~/.config/usage-poller/config.toml
-usage-poller poll           # one snapshot: account %, local %, other devices + web
-usage-poller serve          # dashboard on http://127.0.0.1:8787
-usage-poller install poll   # every 5 minutes, in the background (launchd / systemd --user)
-usage-poller install serve  # keep the dashboard running
+quotafleet init           # detects ~/.claude, ~/.hermes, ~/.codex; writes ~/.config/quotafleet/config.toml
+quotafleet poll           # one snapshot: account %, local %, other devices + web
+quotafleet serve          # dashboard on http://127.0.0.1:8787
+quotafleet install poll   # every 5 minutes, in the background (launchd / systemd --user)
+quotafleet install serve  # keep the dashboard running
 ```
 
 Other commands: `report` (human summary + forecast), `status` (JSON), `calibrate` (estimate your
@@ -87,7 +87,7 @@ exact files and commands first.
 
 ## Configuration
 
-One TOML file. `usage-poller init` writes a working one; [`config.example.toml`](config.example.toml)
+One TOML file. `quotafleet init` writes a working one; [`config.example.toml`](config.example.toml)
 shows every option, and **[docs/config.md](docs/config.md)** is the full reference.
 
 ```toml
@@ -131,7 +131,7 @@ Needs node there.
 **push (agent mode).** For machines the hub can't reach. On the hub:
 
 ```bash
-usage-poller init --hub       # generates [hub] ingest_token
+quotafleet init --hub       # generates [hub] ingest_token
 # set listen = "0.0.0.0:8787" (or put it behind a reverse proxy / VPN)
 # add  [[devices]] id = "work-laptop", remote = true
 ```
@@ -139,10 +139,10 @@ usage-poller init --hub       # generates [hub] ingest_token
 On the device:
 
 ```bash
-usage-poller init --agent https://hub.example.net:8787
+quotafleet init --agent https://hub.example.net:8787
 # paste the hub's token into [agent] token
-usage-poller push             # test
-usage-poller install push     # every 5 minutes
+quotafleet push             # test
+quotafleet install push     # every 5 minutes
 ```
 
 If the hub is down, pushes are spooled locally and sent next time. Each push re-sends the last
@@ -152,7 +152,7 @@ If the hub is down, pushes are spooled locally and sent next time. Each push re-
 
 **[docs/deploy.md](docs/deploy.md)** covers each setup step by step:
 
-- **Single machine**: `usage-poller install poll` and `install serve` (launchd on macOS, systemd
+- **Single machine**: `quotafleet install poll` and `install serve` (launchd on macOS, systemd
   `--user` on Linux).
 - **Hub on a Raspberry Pi or home server**, with laptops pushing over HTTPS.
 - **Docker**: `compose.yaml` runs the hub (dashboard + poll loop) with node and a pinned ccusage
@@ -161,23 +161,23 @@ If the hub is down, pushes are spooled locally and sent next time. Each push re-
   `[account] source = "statusline"` (fed by a pushing device) or `"none"`.
 - **Reverse proxy + TLS**, and **backups** with SQLite's online `.backup`.
 
-To get data out, `usage-poller export --what daily|runs|weeks|account --format csv|json|jsonl
+To get data out, `quotafleet export --what daily|runs|weeks|account --format csv|json|jsonl
 [--since 30d] [--out FILE]`. `--format artifact` writes `{"rows": [...], "meta": [...]}`, the
 latest poll per day, for embedding in other dashboards.
 
 ## Dashboard
 
-`usage-poller serve` serves a single-page dashboard and a read-only JSON API from the same port:
+`quotafleet serve` serves a single-page dashboard and a read-only JSON API from the same port:
 current account % vs. local %, "other devices + web", per-device breakdown, the week's history,
 forecast, and the estimated limit. Also `/api/status`, `/api/runs`, `/api/daily`, `/api/devices`,
 `/api/weeks`, Prometheus `/metrics`, and `/healthz`. Set `[hub] read_token` to require a token.
 
 ## Integrations
 
-- **Claude Code status line**: `usage-poller statusline` shows `62% wk · other 18% · 100% Sun 04:38 · 5h 12%`
+- **Claude Code status line**: `quotafleet statusline` shows `62% wk · other 18% · 100% Sun 04:38 · 5h 12%`
   under every prompt. It also records the account % that Claude Code passes in, with no API calls
   (`[account] source = "statusline"` then needs no OAuth polling at all).
-- **MCP server**: `claude mcp add usage-poller -- usage-poller mcp` lets Claude check your quota
+- **MCP server**: `claude mcp add quotafleet -- quotafleet mcp` lets Claude check your quota
   itself, e.g. `should_i_wait` before a big job.
 - **Prometheus `/metrics`**, the **JSON API**, and cron/launchd scheduling.
 
@@ -203,7 +203,7 @@ min_interval_minutes = 60     # cooldown per kind for forecast and anomaly alert
 
 - **Tokens never leave the device they're on.** Account polling uses Hermes or reads Claude
   Code's login read-only; the token is used only for the request to Anthropic, never stored in
-  the database, never refreshed by usage-poller, and never pushed.
+  the database, never refreshed by quotafleet, and never pushed.
 - **The ingest token** is the only secret that crosses machines. It authorizes writes for pushing
   devices — treat it like a password, send it over HTTPS or a private network, and rotate it by
   changing it in the hub's config and on each device. The hub only accepts rows for the device id
@@ -213,7 +213,7 @@ min_interval_minutes = 60     # cooldown per kind for forecast and anomaly alert
 - **Poll the account from one machine only.** Several pollers multiply requests and can trip
   rate limits.
 - **The OAuth usage endpoint is undocumented and rate-limited.** It can change or break without
-  notice. usage-poller caches responses and backs off; keep the poll interval at 5 minutes or more.
+  notice. quotafleet caches responses and backs off; keep the poll interval at 5 minutes or more.
 
 See [SECURITY.md](SECURITY.md) for the threat model, what is stored, how each token is handled,
 and how to report a vulnerability.
@@ -234,12 +234,12 @@ and how to report a vulnerability.
 v0.1 wrote `data/snapshots.jsonl`. Import it into the new database once:
 
 ```bash
-usage-poller init
-usage-poller import-legacy data/snapshots.jsonl
+quotafleet init
+quotafleet import-legacy data/snapshots.jsonl
 ```
 
-Then install the new job (`usage-poller install poll`) and stop the old one you set up by hand.
-The new jobs use the `io.github.usage-poller.*` label, so they never collide with an existing job.
+Then install the new job (`quotafleet install poll`) and stop the old one you set up by hand.
+The new jobs use the `io.github.quotafleet.*` label, so they never collide with an existing job.
 
 ## Development
 

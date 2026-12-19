@@ -1,7 +1,7 @@
-"""Get data out of the database: `usage-poller export`.
+"""Get data out of the database: `quotafleet export`.
 
-    usage-poller export [--what daily|runs|weeks|account] [--format csv|json|jsonl] [--since DATE|Nd] [--out FILE]
-    usage-poller export --format artifact [--account ID] [--since ...] [--out FILE]
+    quotafleet export [--what daily|runs|weeks|account] [--format csv|json|jsonl] [--since DATE|Nd] [--out FILE]
+    quotafleet export --format artifact [--account ID] [--since ...] [--out FILE]
 
 what
   daily     usage_daily: one row per device x source x local date (cost, tokens, sessions, models)
@@ -125,13 +125,13 @@ def artifact(conn, cfg, since=None, account=None, *, now: dt.datetime | None = N
                        "other_pct": r["other_pct"], "local_usd": r["local_usd"], "limit_usd": r["limit_usd"]}
     now = now or dt.datetime.now(dt.timezone.utc)
     meta = [
-        {"label": "how", "value": "Latest usage-poller poll per local day: account-wide weekly % from Anthropic, "
+        {"label": "how", "value": "Latest quotafleet poll per local day: account-wide weekly % from Anthropic, "
                                   "known local usage ($) from every configured device, and other devices + web "
                                   "= account % - local $ / weekly limit $."},
         {"label": "account", "value": acc},
         {"label": "timezone", "value": cfg.timezone},
         {"label": "generated_at", "value": now.isoformat(timespec="seconds")},
-        {"label": "usage-poller", "value": __version__},
+        {"label": "quotafleet", "value": __version__},
     ]
     return {"rows": [by_day[k] for k in sorted(by_day)], "meta": meta}
 

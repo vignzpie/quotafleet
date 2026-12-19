@@ -8,8 +8,8 @@ import sys
 import tempfile
 import unittest
 
-from usage_poller import config, db, mcp
-from usage_poller.models import AccountWindow, UsageDay
+from quotafleet import config, db, mcp
+from quotafleet.models import AccountWindow, UsageDay
 
 try:
     from tests.helpers import add_run
@@ -72,7 +72,7 @@ class ProtocolTest(Base):
         self.assertEqual(r["id"], 1)
         self.assertEqual(r["result"]["protocolVersion"], "2025-06-18")
         self.assertIn("tools", r["result"]["capabilities"])
-        self.assertEqual(r["result"]["serverInfo"]["name"], "usage-poller")
+        self.assertEqual(r["result"]["serverInfo"]["name"], "quotafleet")
         r = self.rpc("initialize", {"protocolVersion": "1999-01-01"})
         self.assertEqual(r["result"]["protocolVersion"], "2025-06-18")
 
@@ -200,12 +200,12 @@ class ToolsTest(Base):
 
     def test_internal_errors_do_not_leak(self):
         from unittest import mock
-        with mock.patch("usage_poller.analytics.status", side_effect=RuntimeError(f"boom at {self.db}")), \
+        with mock.patch("quotafleet.analytics.status", side_effect=RuntimeError(f"boom at {self.db}")), \
                 mock.patch("sys.stderr"):
             r = self.rpc("tools/call", {"name": "get_usage_status", "arguments": {}})
         self.assertEqual(r["error"]["message"], "internal error")
         self.assertNotIn(self.dir, json.dumps(r))
-        with mock.patch("usage_poller.analytics.status", side_effect=sqlite3.OperationalError(f"x {self.db}")), \
+        with mock.patch("quotafleet.analytics.status", side_effect=sqlite3.OperationalError(f"x {self.db}")), \
                 mock.patch("sys.stderr"):
             err, d = self.call("get_usage_status")
         self.assertTrue(err)
@@ -232,7 +232,7 @@ class StdioTest(Base):
             {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
              "params": {"name": "should_i_wait", "arguments": {"estimated_cost_usd": 5000}}},
         ]
-        p = subprocess.run([sys.executable, "-m", "usage_poller", "--config", path, "mcp"],
+        p = subprocess.run([sys.executable, "-m", "quotafleet", "--config", path, "mcp"],
                            input="".join(json.dumps(m) + "\n" for m in lines) + "garbage\n",
                            capture_output=True, text=True, timeout=30, env={**os.environ, "PYTHONPATH": ROOT})
         self.assertEqual(p.returncode, 0, p.stderr)

@@ -6,8 +6,8 @@ import unittest
 import urllib.error
 from unittest import mock
 
-from usage_poller import agent, config
-from usage_poller.models import AccountWindow, UsageDay
+from quotafleet import agent, config
+from quotafleet.models import AccountWindow, UsageDay
 
 
 def make_cfg(**agent_opts):
@@ -42,12 +42,12 @@ class AgentTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.env = mock.patch.dict(os.environ, {"XDG_STATE_HOME": self.tmp.name, "HOME": self.tmp.name})
         self.env.start()
-        os.environ.pop("USAGE_POLLER_TOKEN", None)
+        os.environ.pop("QUOTAFLEET_TOKEN", None)
         self.sleep = mock.patch.object(agent, "_sleep", lambda s: None)
         self.sleep.start()
         self.rows = [UsageDay("whatever", "claude_code", "2026-12-18", 12.5, 100)]
         self.src = FakeSource(self.rows)
-        self.make = mock.patch("usage_poller.sources.make", return_value=self.src)
+        self.make = mock.patch("quotafleet.sources.make", return_value=self.src)
         self.make.start()
         self.calls = []
 
@@ -188,7 +188,7 @@ class AgentTest(unittest.TestCase):
 
     def test_account_windows_only_when_enabled(self):
         win = AccountWindow("2026-12-19T00:00:00+00:00", "week", 40.0, None)
-        with mock.patch("usage_poller.account.fetch", return_value=[win]) as fetch, \
+        with mock.patch("quotafleet.account.fetch", return_value=[win]) as fetch, \
                 mock.patch.object(agent, "_urlopen", self.ok_open):
             agent.push(make_cfg())
             fetch.assert_not_called()
@@ -200,7 +200,7 @@ class AgentTest(unittest.TestCase):
         class Boom:
             def collect(self, since):
                 raise RuntimeError("ccusage missing")
-        with mock.patch("usage_poller.sources.make", return_value=Boom()), \
+        with mock.patch("quotafleet.sources.make", return_value=Boom()), \
                 mock.patch.object(agent, "_urlopen", self.ok_open):
             r = agent.push(make_cfg())
         self.assertTrue(r["ok"])
@@ -215,7 +215,7 @@ class AgentTest(unittest.TestCase):
         cfg = make_cfg(); cfg.ingest_token = None
         with self.assertRaises(ValueError):
             agent.push(cfg)
-        with mock.patch.dict(os.environ, {"USAGE_POLLER_TOKEN": "env-tok"}), \
+        with mock.patch.dict(os.environ, {"QUOTAFLEET_TOKEN": "env-tok"}), \
                 mock.patch.object(agent, "_urlopen", self.ok_open):
             agent.push(cfg)
         self.assertEqual(self.calls[-1].get_header("Authorization"), "Bearer env-tok")
@@ -290,7 +290,7 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(os.stat(agent.spool_dir()).st_mode & 0o777, 0o700)
 
     def test_account_fetch_gets_cfg(self):
-        with mock.patch("usage_poller.account.fetch", return_value=[]) as fetch, \
+        with mock.patch("quotafleet.account.fetch", return_value=[]) as fetch, \
                 mock.patch.object(agent, "_urlopen", self.ok_open):
             cfg = make_cfg(account=True)
             agent.push(cfg)

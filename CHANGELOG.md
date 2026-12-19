@@ -10,14 +10,14 @@ change the config or CLI).
 ## [0.3.0] - 2026-12-19
 
 ### Added
-- `usage-poller statusline`: a Claude Code status line that also records the account-wide %
+- `quotafleet statusline`: a Claude Code status line that also records the account-wide %
   Claude Code passes in, and the `statusline` account source that reuses those readings with no
   extra API calls.
-- `usage-poller mcp`: a read-only MCP server over stdio so Claude can check the remaining quota.
-- `usage-poller backfill`: collect past days of usage for hub-collected devices; an empty
+- `quotafleet mcp`: a read-only MCP server over stdio so Claude can check the remaining quota.
+- `quotafleet backfill`: collect past days of usage for hub-collected devices; an empty
   database backfills automatically on the first poll.
-- `usage-poller headroom`: the account with the most capacity left, with an exit code for scripts.
-- `usage-poller export`: daily usage, polls, weekly summaries or account windows as CSV, JSON or
+- `quotafleet headroom`: the account with the most capacity left, with an exit code for scripts.
+- `quotafleet export`: daily usage, polls, weekly summaries or account windows as CSV, JSON or
   JSON Lines, plus an `artifact` format (latest poll per day) for external dashboards.
 - Docker image and `compose.yaml` for running a hub, with a pinned ccusage built in.
 - `docs/deploy.md` (single machine, home-server hub, Docker, reverse proxy, backups),
@@ -40,20 +40,20 @@ change the config or CLI).
 ## [0.2.0] - 2026-12-19
 
 ### Added
-- Installable `usage_poller` package with a `usage-poller` CLI (Python standard library only).
-- One TOML config for the hub and every device; `usage-poller init` writes a starter config.
+- Installable `quotafleet` package with a `quotafleet` CLI (Python standard library only).
+- One TOML config for the hub and every device; `quotafleet init` writes a starter config.
 - Central SQLite database (devices, daily usage, account windows, poll runs, alerts) with
   schema migrations.
 - Multi-device collection: local logs, rsync over ssh, ccusage over ssh, and agent mode
-  (`usage-poller push`) with an authenticated ingest API, spooling and idempotent upserts.
+  (`quotafleet push`) with an authenticated ingest API, spooling and idempotent upserts.
 - Sources: Claude Code (via ccusage), Hermes, and other agents ccusage understands.
 - Account sources: Hermes, Claude Code's OAuth login (read-only, cached, backed off), or none.
 - Web dashboard and read-only JSON API, Prometheus `/metrics`, `/healthz`, optional read token.
 - Analytics: forecast, weekly limit calibration in dollars, anomaly detection, weekly summaries.
 - Alerts on thresholds, forecast and anomalies via stdout, macOS notifications, ntfy or webhooks,
   with quiet hours and cooldowns.
-- `usage-poller install|uninstall` for launchd (macOS) and systemd user units (Linux).
-- `usage-poller import-legacy` for v0.1 data.
+- `quotafleet install|uninstall` for launchd (macOS) and systemd user units (Linux).
+- `quotafleet import-legacy` for v0.1 data.
 
 ## [0.1.0] - 2026-12-19
 
@@ -62,7 +62,7 @@ change the config or CLI).
   Hermes, and appended "other devices + web" snapshots to a JSON Lines file, with a text report
   and a JSON export for a dashboard.
 
-[Unreleased]: https://github.com/<owner>/usage-poller/compare/v0.3.0...HEAD
-[0.3.0]: https://github.com/<owner>/usage-poller/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/<owner>/usage-poller/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/<owner>/usage-poller/releases/tag/v0.1.0
+[Unreleased]: https://github.com/vignzpie/quotafleet/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/vignzpie/quotafleet/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/vignzpie/quotafleet/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/vignzpie/quotafleet/releases/tag/v0.1.0

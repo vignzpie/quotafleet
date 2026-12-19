@@ -1,8 +1,8 @@
-"""`usage-poller init`: write a starter config for this machine.
+"""`quotafleet init`: write a starter config for this machine.
 
-    usage-poller init                     # a hub that collects this machine (asks a few questions)
-    usage-poller init --hub --yes         # same, no questions, plus an ingest token so devices can push
-    usage-poller init --agent http://hub.local:8787 --yes   # a device that pushes to a hub
+    quotafleet init                     # a hub that collects this machine (asks a few questions)
+    quotafleet init --hub --yes         # same, no questions, plus an ingest token so devices can push
+    quotafleet init --agent http://hub.local:8787 --yes   # a device that pushes to a hub
 
 Detects ~/.claude, ~/.hermes, ~/.codex and `hermes` on PATH. Never overwrites without --force.
 """
@@ -20,7 +20,7 @@ import tomllib
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-DEFAULT_PATH = "~/.config/usage-poller/config.toml"
+DEFAULT_PATH = "~/.config/quotafleet/config.toml"
 
 
 def _s(v: str) -> str:
@@ -82,10 +82,10 @@ def detect() -> dict:
 
 def render(*, device_id: str, device_name: str, timezone: str, limit_usd: str | float, found: dict,
            hub: bool, agent_url: str | None, token: str | None) -> str:
-    L = ["# usage-poller config, written by `usage-poller init` on " + dt.date.today().isoformat() + ".",
-         "# Every option: docs/config.md in the usage-poller repo.", ""]
+    L = ["# quotafleet config, written by `quotafleet init` on " + dt.date.today().isoformat() + ".",
+         "# Every option: docs/config.md in the quotafleet repo.", ""]
     L += ["[hub]",
-          f"db = {_s('~/.local/share/usage-poller/usage.db')}",
+          f"db = {_s('~/.local/share/quotafleet/usage.db')}",
           f"timezone = {_s(timezone)}",
           f"limit_usd = {limit_usd if isinstance(limit_usd, (int, float)) else _s(str(limit_usd))}"
           "    # weekly limit in API-equivalent $, or \"auto\"",
@@ -132,7 +132,7 @@ def render(*, device_id: str, device_name: str, timezone: str, limit_usd: str | 
     L += ["[alerts]", "thresholds = [50, 75, 90, 100]", 'notify = ["stdout"]', "forecast_warn_hours = 24", ""]
     if agent_url:
         L += ["[agent]", f"hub_url = {_s(agent_url)}", f"device = {_s(device_id)}", "days = 35",
-              "account = false", "# token = \"<the hub's ingest_token>\"   # or env USAGE_POLLER_TOKEN", ""]
+              "account = false", "# token = \"<the hub's ingest_token>\"   # or env QUOTAFLEET_TOKEN", ""]
     return "\n".join(L)
 
 
@@ -185,9 +185,9 @@ def init(path: str | None = None, *, yes: bool = False, force: bool = False, hub
     out(f"Wrote {target}")
 
     cfg_flag = "" if target == os.path.abspath(os.path.expanduser(DEFAULT_PATH)) else f" --config {target}"
-    up = f"usage-poller{cfg_flag}"
+    up = f"quotafleet{cfg_flag}"
     if agent_url:
-        steps = [f"Put the hub's ingest token in [agent] token (or export USAGE_POLLER_TOKEN).",
+        steps = [f"Put the hub's ingest token in [agent] token (or export QUOTAFLEET_TOKEN).",
                  f"Add a [[devices]] entry with id = {dev_id!r} and remote = true to the hub's config.",
                  f"{up} push                 # test it",
                  f"{up} install push         # push every 5 minutes"]

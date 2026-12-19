@@ -10,9 +10,9 @@ import time
 import unittest
 from unittest import mock
 
-from usage_poller import account, config, db, statusline
-from usage_poller.config import AccountCfg
-from usage_poller.models import UsageDay
+from quotafleet import account, config, db, statusline
+from quotafleet.config import AccountCfg
+from quotafleet.models import UsageDay
 
 try:
     from tests.helpers import add_run
@@ -213,7 +213,7 @@ class OutputTest(Base):
         self.assertNotIn("other", out)
 
     def test_recent_forecast_matches_full(self):
-        from usage_poller import analytics
+        from quotafleet import analytics
         self.seed()
         conn = db.connect(self.db)
         self.assertEqual(statusline.recent_forecast(conn, self.cfg, "default"),
@@ -229,12 +229,12 @@ class SubprocessTest(Base):
                     '[statusline]\ncolor = false\n')
         env = {**os.environ, "PYTHONPATH": ROOT}
         t = time.monotonic()
-        p = subprocess.run([sys.executable, "-m", "usage_poller", "--config", path, "statusline"],
+        p = subprocess.run([sys.executable, "-m", "quotafleet", "--config", path, "statusline"],
                            input=json.dumps(SAMPLE), capture_output=True, text=True, env=env, timeout=30)
         self.assertLess(time.monotonic() - t, 5)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("62% wk", p.stdout)
-        p = subprocess.run([sys.executable, "-m", "usage_poller", "--config", os.path.join(self.dir, "missing.toml"),
+        p = subprocess.run([sys.executable, "-m", "quotafleet", "--config", os.path.join(self.dir, "missing.toml"),
                             "statusline"], input="{bad", capture_output=True, text=True, env=env, timeout=30,
                            cwd=self.dir)
         self.assertEqual((p.returncode, p.stdout), (0, "\n"))
@@ -275,7 +275,7 @@ class AccountSourceTest(Base):
         self.assertEqual(len(account.fetch(AccountCfg(source="statusline", options={"max_age_s": 5000}), self.cfg)), 2)
 
     def test_poll_uses_statusline_data(self):
-        from usage_poller import poller
+        from quotafleet import poller
         conn = db.connect(self.db)
         statusline.record(conn, "default", statusline.parse_rate_limits(SAMPLE))
         runs = poller.poll(self.cfg, conn, collect=False)
@@ -285,7 +285,7 @@ class AccountSourceTest(Base):
         self.assertEqual(runs[0].errors, [])
 
     def test_repeated_polls_do_not_copy_windows(self):
-        from usage_poller import poller
+        from quotafleet import poller
         conn = db.connect(self.db)
         self.addCleanup(conn.close)
         statusline.record(conn, "default", statusline.parse_rate_limits(SAMPLE))
@@ -314,7 +314,7 @@ class SnapshotPlaceholderTest(Base):
         self.assertEqual(self.run_sl(SAMPLE, cfg=cfg), "me $200.00\n")
         # a hostname match against [[devices]]
         cfg = self.make_cfg(format="me {device}")
-        from usage_poller.config import DeviceCfg
+        from quotafleet.config import DeviceCfg
         cfg.devices = [DeviceCfg(id="pi", name="Pi", sources=[])]
         with mock.patch("socket.gethostname", return_value="PI.local"):
             self.assertEqual(self.run_sl(SAMPLE, cfg=cfg), "me $40.00\n")

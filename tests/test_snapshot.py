@@ -3,8 +3,8 @@ import datetime as dt
 import re
 import unittest
 
-from usage_poller import analytics, db
-from usage_poller.models import AccountWindow, UsageDay
+from quotafleet import analytics, db
+from quotafleet.models import AccountWindow, UsageDay
 
 try:
     from tests.helpers import RESET, T0, add_run, make_cfg

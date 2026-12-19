@@ -1,13 +1,13 @@
 """Install/uninstall a background job: launchd on macOS, a systemd --user unit (+ timer) on Linux.
 
-    usage-poller install poll  [--interval 300] [--dry-run]
-    usage-poller install serve                  [--dry-run]
-    usage-poller install push  [--interval 300] [--dry-run]
+    quotafleet install poll  [--interval 300] [--dry-run]
+    quotafleet install serve                  [--dry-run]
+    quotafleet install push  [--interval 300] [--dry-run]
 
-Jobs run `<this python> -m usage_poller --config <abs path> <what>`.
-macOS label: io.github.usage-poller.<what>   (never touches any other launchd job)
-Linux units:  usage-poller-<what>.service / .timer in ~/.config/systemd/user
-Logs:         ~/.local/state/usage-poller/<what>.log
+Jobs run `<this python> -m quotafleet --config <abs path> <what>`.
+macOS label: io.github.quotafleet.<what>   (never touches any other launchd job)
+Linux units:  quotafleet-<what>.service / .timer in ~/.config/systemd/user
+Logs:         ~/.local/state/quotafleet/<what>.log
 """
 from __future__ import annotations
 
@@ -19,11 +19,11 @@ import subprocess
 import sys
 
 WHATS = ("poll", "serve", "push")
-LABEL_PREFIX = "io.github.usage-poller"
-UNIT_PREFIX = "usage-poller"
+LABEL_PREFIX = "io.github.quotafleet"
+UNIT_PREFIX = "quotafleet"
 BASE_PATH = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 MIN_INTERVAL = 60
-# The dir that contains the usage_poller package: works from a git checkout and from site-packages.
+# The dir that contains the quotafleet package: works from a git checkout and from site-packages.
 PKG_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -42,7 +42,7 @@ def _platform(platform: str | None) -> str:
         return "darwin"
     if p.startswith("linux"):
         return "linux"
-    raise RuntimeError(f"no service support for {p!r}; run `usage-poller {{poll,push}}` from cron instead")
+    raise RuntimeError(f"no service support for {p!r}; run `quotafleet {{poll,push}}` from cron instead")
 
 
 def _config_path(cfg, config_path: str | None) -> str:
@@ -53,7 +53,7 @@ def _config_path(cfg, config_path: str | None) -> str:
 
 
 def log_path(what: str) -> str:
-    return os.path.expanduser(f"~/.local/state/usage-poller/{what}.log")
+    return os.path.expanduser(f"~/.local/state/quotafleet/{what}.log")
 
 
 def job_path() -> list[str]:
@@ -73,7 +73,7 @@ def job_path() -> list[str]:
 
 
 def program_args(cfg, what: str, config_path: str | None = None) -> list[str]:
-    return [sys.executable, "-m", "usage_poller", "--config", _config_path(cfg, config_path), what]
+    return [sys.executable, "-m", "quotafleet", "--config", _config_path(cfg, config_path), what]
 
 
 # ---------- macOS ----------
@@ -167,7 +167,7 @@ def systemd_units(cfg, what: str, interval_s: int = 300, config_path: str | None
     serve = what == "serve"
     svc = "\n".join([
         "[Unit]",
-        f"Description=usage-poller {what}",
+        f"Description=quotafleet {what}",
         "After=network-online.target",
         "Wants=network-online.target",
         "",
@@ -188,7 +188,7 @@ def systemd_units(cfg, what: str, interval_s: int = 300, config_path: str | None
     if not serve:
         units[unit_name(what, "timer")] = "\n".join([
             "[Unit]",
-            f"Description=usage-poller {what} every {int(interval_s)}s",
+            f"Description=quotafleet {what} every {int(interval_s)}s",
             "",
             "[Timer]",
             "OnBootSec=1min",

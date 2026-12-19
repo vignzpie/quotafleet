@@ -1,8 +1,8 @@
 """Shared fixtures: an in-memory config/DB and synthetic poll_runs."""
 import datetime as dt
 
-from usage_poller import config, db
-from usage_poller.models import PollRun
+from quotafleet import config, db
+from quotafleet.models import PollRun
 
 UTC = dt.timezone.utc
 T0 = dt.datetime(2026, 12, 14, 12, 0, tzinfo=UTC)        # some moment inside a week

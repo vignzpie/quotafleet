@@ -2,7 +2,7 @@
 
 Collection window: every poll re-collects from the earlier of the week start and today - RECOLLECT_DAYS,
 so logs that land late still reach usage_daily for the days just finished. The very first poll on an
-empty DB also backfills BACKFILL_DAYS of history (settings key "backfilled_since"); `usage-poller
+empty DB also backfills BACKFILL_DAYS of history (settings key "backfilled_since"); `quotafleet
 backfill` does the same on demand.
 """
 from __future__ import annotations

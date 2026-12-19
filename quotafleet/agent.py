@@ -7,13 +7,13 @@ Config (on the pushing device):
     device  = "work-laptop"      # a [[devices]] entry in this file
     days    = 35                 # how far back to re-send (rows are upserted, so overlap is free)
     account = false              # true: also fetch [account] windows here and send them
-    # token = "..."              # or [hub].ingest_token, or env USAGE_POLLER_TOKEN
+    # token = "..."              # or [hub].ingest_token, or env QUOTAFLEET_TOKEN
 
 What is sent: the payload from ingest.build_payload -- per-day cost/token rows, plus account
 windows when `account = true`. Never log contents, never any credential except the ingest token,
 which only goes in the Authorization header.
 
-If the hub can't be reached the payload is spooled to ~/.local/state/usage-poller/spool/ and sent,
+If the hub can't be reached the payload is spooled to ~/.local/state/quotafleet/spool/ and sent,
 oldest first, at the start of the next push.
 """
 from __future__ import annotations
@@ -43,7 +43,7 @@ _sleep = time.sleep      # patched in tests
 
 def spool_dir() -> str:
     base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
-    return os.path.join(base, "usage-poller", "spool")
+    return os.path.join(base, "quotafleet", "spool")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -101,7 +101,7 @@ def _post(url: str, token: str, body: bytes) -> dict:
     req = urllib.request.Request(url, data=body, method="POST", headers={
         "Content-Type": "application/json",
         "Authorization": f"Bearer {token}",
-        "User-Agent": f"usage-poller/{__version__}",
+        "User-Agent": f"quotafleet/{__version__}",
     })
     last: PushError | None = None
     for attempt in range(RETRIES + 1):
@@ -194,9 +194,9 @@ def push(cfg, payload: dict | None = None) -> dict:
     opts = agent_options(cfg)
     if not cfg.hub_url:
         raise ValueError("agent mode needs [agent] hub_url = \"http://<hub>:8787\"")
-    token = opts.get("token") or cfg.ingest_token or os.environ.get("USAGE_POLLER_TOKEN")
+    token = opts.get("token") or cfg.ingest_token or os.environ.get("QUOTAFLEET_TOKEN")
     if not token:
-        raise ValueError("no ingest token: set [agent] token, [hub] ingest_token or env USAGE_POLLER_TOKEN")
+        raise ValueError("no ingest token: set [agent] token, [hub] ingest_token or env QUOTAFLEET_TOKEN")
     url, url_warns = check_hub_url(cfg.hub_url)
     warns: list[str] = []
     if payload is None:

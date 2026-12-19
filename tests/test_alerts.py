@@ -7,7 +7,7 @@ from unittest import mock
 
 import datetime as dt
 
-from usage_poller import alerts, analytics, db
+from quotafleet import alerts, analytics, db
 
 try:
     from tests.helpers import RESET, T0, add_run, make_cfg
@@ -37,7 +37,7 @@ class NotifierTest(unittest.TestCase):
 
     def test_macos_passes_text_as_argv(self):
         evil = 'x" & do shell script "rm -rf ~" & "'
-        with mock.patch("usage_poller.alerts.subprocess.run") as run:
+        with mock.patch("quotafleet.alerts.subprocess.run") as run:
             self.assertEqual(alerts.send(["macos"], evil), [])
         cmd = run.call_args.args[0]
         self.assertEqual(cmd[0], "osascript")
@@ -48,7 +48,7 @@ class NotifierTest(unittest.TestCase):
         self.assertIn("timeout", run.call_args.kwargs)
 
     def test_ntfy_topic_and_url(self):
-        with mock.patch("usage_poller.alerts.urllib.request.urlopen", return_value=FakeResp()) as op:
+        with mock.patch("quotafleet.alerts.urllib.request.urlopen", return_value=FakeResp()) as op:
             alerts.send(["ntfy:my-topic", "ntfy:https://ntfy.example.com/t", "ntfy:a/b?c"], "hi", pct=95)
         reqs = [c.args[0] for c in op.call_args_list]
         self.assertEqual([r.full_url for r in reqs],
@@ -59,7 +59,7 @@ class NotifierTest(unittest.TestCase):
         self.assertTrue(all(c.kwargs["timeout"] == alerts.TIMEOUT for c in op.call_args_list))
 
     def test_webhook_json(self):
-        with mock.patch("usage_poller.alerts.urllib.request.urlopen", return_value=FakeResp()) as op:
+        with mock.patch("quotafleet.alerts.urllib.request.urlopen", return_value=FakeResp()) as op:
             alerts.send(["webhook:https://hooks.example.com/x"], "msg", account="acc", pct=77.0)
         req = op.call_args.args[0]
         self.assertEqual(req.full_url, "https://hooks.example.com/x")
@@ -68,8 +68,8 @@ class NotifierTest(unittest.TestCase):
 
     def test_failures_become_warnings(self):
         err = io.StringIO()
-        with mock.patch("usage_poller.alerts.urllib.request.urlopen", side_effect=urllib.error.URLError("down")), \
-                mock.patch("usage_poller.alerts.subprocess.run", side_effect=FileNotFoundError("osascript")), \
+        with mock.patch("quotafleet.alerts.urllib.request.urlopen", side_effect=urllib.error.URLError("down")), \
+                mock.patch("quotafleet.alerts.subprocess.run", side_effect=FileNotFoundError("osascript")), \
                 redirect_stderr(err), redirect_stdout(io.StringIO()):
             w = alerts.send(["ntfy:t", "webhook:https://x.example", "macos", "webhook:file:///etc/passwd",
                              "bogus", "stdout"], "m")
@@ -100,7 +100,7 @@ class DenoiseTest(unittest.TestCase):
     def setUp(self):
         self.conn = db.connect(":memory:")
         self.addCleanup(self.conn.close)
-        p = mock.patch("usage_poller.alerts.send", return_value=[])
+        p = mock.patch("quotafleet.alerts.send", return_value=[])
         self.send = p.start()
         self.addCleanup(p.stop)
 

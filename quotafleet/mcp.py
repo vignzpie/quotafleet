@@ -1,9 +1,9 @@
-"""`usage-poller mcp`: a minimal, read-only MCP server over stdio (stdlib only).
+"""`quotafleet mcp`: a minimal, read-only MCP server over stdio (stdlib only).
 
 Transport: JSON-RPC 2.0, one message per line on stdin/stdout; logs go to stderr.
 Methods: initialize, notifications/initialized, ping, tools/list, tools/call.
 
-    claude mcp add usage-poller -- usage-poller mcp
+    claude mcp add quotafleet -- quotafleet mcp
 
 Tools (all read-only; every call opens the DB read-only and closes it again):
   get_usage_status   headline numbers + forecast for an account
@@ -103,7 +103,7 @@ class Tools:
         path = self.cfg.db
         if path == ":memory:" or not os.path.exists(path):
             # no path in the message: tool output goes to the model and may be shown or logged anywhere
-            raise ToolError("no usage database yet; run `usage-poller poll` first")
+            raise ToolError("no usage database yet; run `quotafleet poll` first")
         uri = "file:" + urllib.parse.quote(os.path.abspath(path)) + "?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
@@ -135,9 +135,9 @@ class Tools:
         try:
             return fn(conn, args)
         except sqlite3.Error as e:
-            print(f"usage-poller mcp: {name}: database error: {e}", file=sys.stderr)
+            print(f"quotafleet mcp: {name}: database error: {e}", file=sys.stderr)
             raise ToolError(f"database error ({type(e).__name__}); is the database being migrated? "
-                            "try `usage-poller poll`") from None
+                            "try `quotafleet poll`") from None
         finally:
             if own:
                 conn.close()
@@ -172,7 +172,7 @@ class Tools:
             "warnings": r.get("errors") or [],
         }
         if not r:
-            out["note"] = "no polls yet: run `usage-poller poll` (or install the poll job)"
+            out["note"] = "no polls yet: run `quotafleet poll` (or install the poll job)"
         return out
 
     # --- get_device_usage
@@ -222,7 +222,7 @@ class Tools:
         now = self.now()
         latest = db.latest_poll_run(conn, acc)
         if not latest or latest.get("account_pct") is None:
-            raise ToolError("no account % recorded yet, so the headroom is unknown; run `usage-poller poll`")
+            raise ToolError("no account % recorded yet, so the headroom is unknown; run `quotafleet poll`")
         lim, _src = analytics.limit_info(conn, self.cfg)
         return should_i_wait(float(cost), float(latest["account_pct"]), lim, latest.get("resets_at"),
                              analytics.forecast(conn, self.cfg, acc, now=now), now,
@@ -314,7 +314,7 @@ class Server:
         except RpcError as e:
             return None if is_notification else _error(msg.get("id"), e.code, str(e))
         except Exception as e:  # noqa: BLE001
-            print(f"usage-poller mcp: {method} failed: {e!r}", file=sys.stderr)
+            print(f"quotafleet mcp: {method} failed: {e!r}", file=sys.stderr)
             return None if is_notification else _error(msg.get("id"), INTERNAL_ERROR, "internal error")
         if is_notification:
             return None
@@ -325,7 +325,7 @@ class Server:
             v = params.get("protocolVersion")
             return {"protocolVersion": v if v in SUPPORTED_VERSIONS else PROTOCOL_VERSION,
                     "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": "usage-poller", "title": "usage-poller", "version": __version__},
+                    "serverInfo": {"name": "quotafleet", "title": "quotafleet", "version": __version__},
                     "instructions": "Read-only view of Claude subscription usage across devices (weekly %, "
                                     "per-device $, forecast). Use should_i_wait before starting a large job."}
         if method == "notifications/initialized":

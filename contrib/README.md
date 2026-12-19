@@ -11,8 +11,8 @@ It appended one JSON line per poll to `data/snapshots.jsonl` next to itself and 
 It is **not maintained**. To move to the current version, import the old data once:
 
 ```bash
-usage-poller init
-usage-poller import-legacy path/to/data/snapshots.jsonl
+quotafleet init
+quotafleet import-legacy path/to/data/snapshots.jsonl
 ```
 
-then install the new job (`usage-poller install poll`) and stop the old one.
+then install the new job (`quotafleet install poll`) and stop the old one.

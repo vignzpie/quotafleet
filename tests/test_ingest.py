@@ -2,7 +2,7 @@
 import datetime as dt
 import unittest
 
-from usage_poller import config, db, ingest
+from quotafleet import config, db, ingest
 
 NOW = dt.datetime(2026, 12, 19, 12, 0, tzinfo=dt.timezone.utc)
 

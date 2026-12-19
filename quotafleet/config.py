@@ -1,6 +1,6 @@
 """Config: one TOML file describes the hub (where the SQLite DB lives) and every device.
 
-Lookup order: --config PATH, $USAGE_POLLER_CONFIG, ./config.toml, ~/.config/usage-poller/config.toml.
+Lookup order: --config PATH, $QUOTAFLEET_CONFIG, ./config.toml, ~/.config/quotafleet/config.toml.
 See config.example.toml for every option.
 """
 from __future__ import annotations
@@ -80,7 +80,7 @@ def _source(t: dict[str, Any]) -> SourceCfg:
 def find_config(path: str | None = None) -> str | None:
     if path:  # an explicit path never falls back to another file
         return expand(path) if os.path.exists(expand(path)) else None
-    for p in [os.environ.get("USAGE_POLLER_CONFIG"), "config.toml", "~/.config/usage-poller/config.toml"]:
+    for p in [os.environ.get("QUOTAFLEET_CONFIG"), "config.toml", "~/.config/quotafleet/config.toml"]:
         if p and os.path.exists(expand(p)):
             return expand(p)
     return None
@@ -92,7 +92,7 @@ def load(path: str | None = None, data: dict[str, Any] | None = None) -> Config:
     if data is None:
         found = find_config(path)
         if not found:
-            raise FileNotFoundError("no config found; run `usage-poller init` or copy config.example.toml to config.toml")
+            raise FileNotFoundError("no config found; run `quotafleet init` or copy config.example.toml to config.toml")
         with open(found, "rb") as f:
             data = tomllib.load(f)
     hub = data.get("hub", {})
@@ -111,12 +111,12 @@ def load(path: str | None = None, data: dict[str, Any] | None = None) -> Config:
     agent = data.get("agent", {})
     return Config(
         path=found,
-        db=expand(hub.get("db", "~/.local/share/usage-poller/usage.db")),
+        db=expand(hub.get("db", "~/.local/share/quotafleet/usage.db")),
         timezone=hub.get("timezone", "UTC"),
         limit_usd=limit,
         default_limit_usd=float(hub.get("default_limit_usd", 1950 if limit == "auto" else limit)),
         listen=hub.get("listen", "127.0.0.1:8787"),
-        ingest_token=hub.get("ingest_token") or os.environ.get("USAGE_POLLER_TOKEN") or None,
+        ingest_token=hub.get("ingest_token") or os.environ.get("QUOTAFLEET_TOKEN") or None,
         hub_url=agent.get("hub_url"),
         this_device=agent.get("device"),
         accounts=accounts,

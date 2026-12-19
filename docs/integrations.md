@@ -19,7 +19,7 @@ config whose `[hub] db` is the hub's database).
 
 Claude Code runs a status line command on every refresh and pipes it a JSON object. Since
 Claude Code v2.1.80 that object can include `rate_limits`: the same account-wide 5-hour and
-weekly numbers `/usage` shows. `usage-poller statusline` uses that in two ways:
+weekly numbers `/usage` shows. `quotafleet statusline` uses that in two ways:
 
 1. **It records them.** If `rate_limits` is present, the windows (`week`, `five_hour`, and any
    `seven_day_<model>` as `week_<model>`) are stored for the configured account, at most once
@@ -39,26 +39,26 @@ stdin alone. It always exits 0.
 
 ### Setup
 
-Add this to `~/.claude/settings.json` yourself (usage-poller never edits it):
+Add this to `~/.claude/settings.json` yourself (quotafleet never edits it):
 
 ```json
 {
   "statusLine": {
     "type": "command",
-    "command": "usage-poller statusline"
+    "command": "quotafleet statusline"
   }
 }
 ```
 
-If `usage-poller` isn't on Claude Code's `PATH`, use the absolute path (`which usage-poller`),
-or `python3 -m usage_poller statusline` with the package installed. Pass `--config PATH`
+If `quotafleet` isn't on Claude Code's `PATH`, use the absolute path (`which quotafleet`),
+or `python3 -m quotafleet statusline` with the package installed. Pass `--config PATH`
 before `statusline` if your config isn't in a default location.
 
 To check it by hand:
 
 ```bash
 echo '{"rate_limits":{"seven_day":{"used_percentage":62,"resets_at":"2026-12-23T19:00:00Z"}}}' \
-  | usage-poller statusline
+  | quotafleet statusline
 ```
 
 ### Options
@@ -101,7 +101,7 @@ source = "statusline"
 max_age_s = 1800        # optional: readings older than this count as missing
 ```
 
-`usage-poller poll` then takes the latest stored windows (no network) and still collects
+`quotafleet poll` then takes the latest stored windows (no network) and still collects
 devices, computes "other devices + web", forecasts and alerts as usual. If no Claude Code
 session has refreshed its status line within `max_age_s`, the poll records the account % as
 unknown, with a warning.
@@ -113,19 +113,19 @@ it shows nothing unless they can reach that database.
 
 ## MCP server
 
-`usage-poller mcp` is a small read-only [MCP](https://modelcontextprotocol.io) server over stdio:
+`quotafleet mcp` is a small read-only [MCP](https://modelcontextprotocol.io) server over stdio:
 newline-delimited JSON-RPC 2.0, protocol version `2025-06-18`, standard library only.
 
 ```bash
-claude mcp add usage-poller -- usage-poller mcp
+claude mcp add quotafleet -- quotafleet mcp
 # with a specific config:
-claude mcp add usage-poller -- usage-poller --config ~/.config/usage-poller/config.toml mcp
+claude mcp add quotafleet -- quotafleet --config ~/.config/quotafleet/config.toml mcp
 ```
 
 For other MCP clients, the equivalent JSON config is:
 
 ```json
-{"mcpServers": {"usage-poller": {"command": "usage-poller", "args": ["mcp"]}}}
+{"mcpServers": {"quotafleet": {"command": "quotafleet", "args": ["mcp"]}}}
 ```
 
 ### Tools
@@ -157,49 +157,49 @@ The server opens the database read-only for each call and never makes network re
 
 ## Prometheus `/metrics`
 
-`usage-poller serve` exposes Prometheus text format at `/metrics`:
+`quotafleet serve` exposes Prometheus text format at `/metrics`:
 
 | Metric | Labels |
 |---|---|
-| `usage_poller_account_pct` | `account` |
-| `usage_poller_local_pct` | `account` |
-| `usage_poller_other_pct` | `account` |
-| `usage_poller_limit_usd` | `account` |
-| `usage_poller_device_week_usd` | `account`, `device` |
-| `usage_poller_window_pct` | `account`, `window` |
-| `usage_poller_forecast_hours_to_100` | `account` (absent if 100% isn't reached before the reset) |
-| `usage_poller_last_poll_timestamp_seconds` | `account` |
+| `quotafleet_account_pct` | `account` |
+| `quotafleet_local_pct` | `account` |
+| `quotafleet_other_pct` | `account` |
+| `quotafleet_limit_usd` | `account` |
+| `quotafleet_device_week_usd` | `account`, `device` |
+| `quotafleet_window_pct` | `account`, `window` |
+| `quotafleet_forecast_hours_to_100` | `account` (absent if 100% isn't reached before the reset) |
+| `quotafleet_last_poll_timestamp_seconds` | `account` |
 
 ```yaml
 # prometheus.yml
 scrape_configs:
-  - job_name: usage-poller
+  - job_name: quotafleet
     scrape_interval: 60s
     static_configs:
       - targets: ["127.0.0.1:8787"]
     # if [hub] read_token is set:
-    # authorization: { type: Bearer, credentials_file: /etc/prometheus/usage-poller.token }
+    # authorization: { type: Bearer, credentials_file: /etc/prometheus/quotafleet.token }
 ```
 
 Example alert rules:
 
 ```yaml
 groups:
-  - name: usage-poller
+  - name: quotafleet
     rules:
       - alert: ClaudeWeeklyUsageHigh
-        expr: usage_poller_account_pct >= 90
+        expr: quotafleet_account_pct >= 90
       - alert: ClaudeWillHitLimitSoon
-        expr: usage_poller_forecast_hours_to_100 < 12
-      - alert: UsagePollerStale
-        expr: time() - usage_poller_last_poll_timestamp_seconds > 1800
+        expr: quotafleet_forecast_hours_to_100 < 12
+      - alert: QuotafleetStale
+        expr: time() - quotafleet_last_poll_timestamp_seconds > 1800
 ```
 
 ---
 
 ## JSON API
 
-Also served by `usage-poller serve` (read-only; needs `Authorization: Bearer <read_token>` if
+Also served by `quotafleet serve` (read-only; needs `Authorization: Bearer <read_token>` if
 `[hub] read_token` is set):
 
 | Endpoint | Query | Returns |
@@ -217,18 +217,18 @@ curl -s http://127.0.0.1:8787/api/status | python3 -c \
   'import json,sys; s=json.load(sys.stdin)["default"]["latest"]; print(s["account_pct"], s["other_pct"])'
 ```
 
-Without a server, `usage-poller status` prints the same status JSON.
+Without a server, `quotafleet status` prints the same status JSON.
 
 ---
 
 ## Scheduling (cron, launchd, systemd)
 
-`usage-poller install poll` sets up a launchd agent on macOS or a systemd user timer on Linux
+`quotafleet install poll` sets up a launchd agent on macOS or a systemd user timer on Linux
 (every 5 minutes by default). `install serve` keeps the dashboard running, and `install push`
 does the same for pushing devices. Add `--dry-run` to see the files first. Elsewhere, use cron:
 
 ```cron
-*/5 * * * * /usr/local/bin/usage-poller poll >> ~/.local/state/usage-poller/poll.log 2>&1
+*/5 * * * * /usr/local/bin/quotafleet poll >> ~/.local/state/quotafleet/poll.log 2>&1
 ```
 
 Notes:

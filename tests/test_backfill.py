@@ -9,9 +9,9 @@ import unittest
 from contextlib import closing, redirect_stderr, redirect_stdout
 from unittest import mock
 
-from usage_poller import cli, config, db, poller, sources
-from usage_poller.models import AccountWindow, PollRun, UsageDay
-from usage_poller.sources.base import Source
+from quotafleet import cli, config, db, poller, sources
+from quotafleet.models import AccountWindow, PollRun, UsageDay
+from quotafleet.sources.base import Source
 
 
 def utc_today():
@@ -100,7 +100,7 @@ class BackfillTest(FakeSourceMixin, unittest.TestCase):
         # week started an hour ago: collect still reaches back RECOLLECT_DAYS
         reset = (now + dt.timedelta(days=7) - dt.timedelta(hours=1)).isoformat()
         cfg.accounts[0].source = "x"
-        with mock.patch("usage_poller.account.fetch", return_value=[AccountWindow("t", "week", 1.0, reset)]):
+        with mock.patch("quotafleet.account.fetch", return_value=[AccountWindow("t", "week", 1.0, reset)]):
             r = poller.poll(cfg, self.conn)[0]
         two_ago = (now.date() - dt.timedelta(days=poller.RECOLLECT_DAYS)).isoformat()
         self.assertEqual({s for _, s in FakeSource.calls}, {two_ago})
@@ -181,7 +181,7 @@ class CliTest(FakeSourceMixin, unittest.TestCase):
     def test_headroom_command(self):
         self.write_cfg(("personal", "work"))
         code, out = self.run_cli("headroom")
-        self.assertEqual((code, out.strip()), (0, "no account usage known yet; run: usage-poller poll"))
+        self.assertEqual((code, out.strip()), (0, "no account usage known yet; run: quotafleet poll"))
         later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=2)
         self.seed("personal", 96.0, later)
         self.seed("work", 40.0, later)

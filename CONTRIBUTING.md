@@ -4,7 +4,7 @@ Thanks for helping. Bug reports, new sources and doc fixes are all welcome.
 
 ## Ground rules
 
-- **Standard library only** in `usage_poller/`, on Python 3.11+. No runtime dependencies, so it
+- **Standard library only** in `quotafleet/`, on Python 3.11+. No runtime dependencies, so it
   installs anywhere with a plain `pip install`. Dev-only tools are fine if nothing imports them.
 - **Never move sensitive data.** Sources return aggregated numbers per device, source and day
   (cost, tokens, sessions, cost per model). No prompts, no transcripts, no credentials, no
@@ -17,7 +17,7 @@ Thanks for helping. Bug reports, new sources and doc fixes are all welcome.
 ## Setup
 
 ```bash
-git clone https://github.com/<owner>/usage-poller && cd usage-poller
+git clone https://github.com/vignzpie/quotafleet && cd quotafleet
 python3 -m venv .venv && . .venv/bin/activate
 pip install -e .
 npm ci            # optional: a pinned local ccusage, only needed to run the real sources
@@ -41,18 +41,18 @@ builds the wheel and smoke-tests it in a clean virtualenv. To check packaging lo
 
 ```bash
 python3 -m pip wheel --no-deps -w /tmp/up-dist .
-python3 -m venv /tmp/up-venv && /tmp/up-venv/bin/pip install /tmp/up-dist/usage_poller-*.whl
-/tmp/up-venv/bin/usage-poller --help
+python3 -m venv /tmp/up-venv && /tmp/up-venv/bin/pip install /tmp/up-dist/quotafleet-*.whl
+/tmp/up-venv/bin/quotafleet --help
 ```
 
-Try the dashboard without real data: `python -m usage_poller.server --demo` (see `server.py`), or
+Try the dashboard without real data: `python -m quotafleet.server --demo` (see `server.py`), or
 point a throwaway config at a temp DB.
 
 ## Adding a source
 
 A *source* reads one kind of local usage log on one device and returns one row per local day.
 
-1. Create `usage_poller/sources/<name>.py` with a subclass of `Source` (`sources/base.py`):
+1. Create `quotafleet/sources/<name>.py` with a subclass of `Source` (`sources/base.py`):
 
    ```python
    from ..models import UsageDay
@@ -86,8 +86,8 @@ A *source* reads one kind of local usage log on one device and returns one row p
    - If the tool is supported by ccusage, you may not need a new source at all: try
      `type = "ccusage_agent"` with `agent = "<name>"` first.
 
-2. Register it in `SOURCES` in `usage_poller/sources/__init__.py`.
-3. If `usage-poller init` can detect the tool, add that to `usage_poller/setup.py`.
+2. Register it in `SOURCES` in `quotafleet/sources/__init__.py`.
+3. If `quotafleet init` can detect the tool, add that to `quotafleet/setup.py`.
 4. Document the options in `docs/config.md` (and `config.example.toml` if it's common).
 5. Add tests in `tests/test_sources.py`: put a small, anonymised sample of the tool's output in
    `tests/fixtures/`, and mock subprocesses and file paths so the test runs anywhere.

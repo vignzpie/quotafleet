@@ -1,7 +1,7 @@
 {
-  "name": "usage-poller",
+  "name": "quotafleet",
   "private": true,
-  "description": "Optional: pins ccusage for usage-poller. `npm ci` here installs node_modules/.bin/ccusage, which usage-poller prefers over a global ccusage or `npx -y ccusage@<pinned>`. Not needed for pip/pipx installs.",
+  "description": "Optional: pins ccusage for quotafleet. `npm ci` here installs node_modules/.bin/ccusage, which quotafleet prefers over a global ccusage or `npx -y ccusage@<pinned>`. Not needed for pip/pipx installs.",
   "dependencies": {
     "ccusage": "20.1.3"
   }

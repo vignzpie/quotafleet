@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from usage_poller import cli, config, service
+from quotafleet import cli, config, service
 
 
 class ServiceTest(unittest.TestCase):
@@ -35,17 +35,17 @@ class ServiceTest(unittest.TestCase):
     def test_launchd_poll(self):
         out = service.install(self.cfg, "poll", 600, dry_run=True, platform="darwin")
         p = self.plist_from(out)
-        self.assertEqual(p["Label"], "io.github.usage-poller.poll")
+        self.assertEqual(p["Label"], "io.github.quotafleet.poll")
         self.assertEqual(p["ProgramArguments"],
-                         [sys.executable, "-m", "usage_poller", "--config", self.cfg_path, "poll"])
+                         [sys.executable, "-m", "quotafleet", "--config", self.cfg_path, "poll"])
         self.assertEqual(p["StartInterval"], 600)
         self.assertNotIn("KeepAlive", p)
-        self.assertEqual(p["StandardOutPath"], os.path.join(self.home, ".local/state/usage-poller/poll.log"))
+        self.assertEqual(p["StandardOutPath"], os.path.join(self.home, ".local/state/quotafleet/poll.log"))
         self.assertIn(os.path.dirname(sys.executable), p["EnvironmentVariables"]["PATH"].split(":"))
-        self.assertIn(os.path.join(self.home, "Library/LaunchAgents/io.github.usage-poller.poll.plist"), out)
+        self.assertIn(os.path.join(self.home, "Library/LaunchAgents/io.github.quotafleet.poll.plist"), out)
         self.assertIn(f"launchctl bootstrap gui/{os.getuid()}", out)
-        self.assertIn(f"launchctl bootout gui/{os.getuid()}/io.github.usage-poller.poll", out)
-        self.assertNotIn("local.usage-poller", out)
+        self.assertIn(f"launchctl bootout gui/{os.getuid()}/io.github.quotafleet.poll", out)
+        self.assertNotIn("local.quotafleet", out)
         self.assertFalse(os.path.exists(os.path.join(self.home, "Library")))  # dry run writes nothing
 
     def test_launchd_serve_keepalive(self):
@@ -66,30 +66,30 @@ class ServiceTest(unittest.TestCase):
     def test_systemd_timer(self):
         out = service.install(self.cfg, "push", 900, dry_run=True, platform="linux")
         unit_dir = os.path.join(self.home, ".config/systemd/user")
-        self.assertIn(f"# would write {unit_dir}/usage-poller-push.service", out)
-        self.assertIn(f"# would write {unit_dir}/usage-poller-push.timer", out)
+        self.assertIn(f"# would write {unit_dir}/quotafleet-push.service", out)
+        self.assertIn(f"# would write {unit_dir}/quotafleet-push.timer", out)
         self.assertIn("Type=oneshot", out)
         self.assertIn("OnUnitActiveSec=900s", out)
         self.assertIn(f"--config {self.cfg_path} push", out)
         self.assertIn("systemctl --user daemon-reload", out)
-        self.assertIn("systemctl --user enable --now usage-poller-push.timer", out)
+        self.assertIn("systemctl --user enable --now quotafleet-push.timer", out)
         self.assertNotIn("Restart=always", out)
         self.assertFalse(os.path.exists(unit_dir))
 
     def test_systemd_serve_service_only(self):
         units = service.systemd_units(self.cfg, "serve")
-        self.assertEqual(list(units), ["usage-poller-serve.service"])
-        self.assertIn("Restart=always", units["usage-poller-serve.service"])
-        self.assertIn("WantedBy=default.target", units["usage-poller-serve.service"])
+        self.assertEqual(list(units), ["quotafleet-serve.service"])
+        self.assertIn("Restart=always", units["quotafleet-serve.service"])
+        self.assertIn("WantedBy=default.target", units["quotafleet-serve.service"])
         out = service.install(self.cfg, "serve", dry_run=True, platform="linux")
-        self.assertIn("enable --now usage-poller-serve.service", out)
+        self.assertIn("enable --now quotafleet-serve.service", out)
 
     def test_uninstall_dry_run(self):
         out = service.uninstall(self.cfg, "poll", dry_run=True, platform="darwin")
         self.assertIn("launchctl bootout", out)
-        self.assertIn("io.github.usage-poller.poll.plist", out)
+        self.assertIn("io.github.quotafleet.poll.plist", out)
         out = service.uninstall(self.cfg, "poll", dry_run=True, platform="linux")
-        self.assertIn("disable --now usage-poller-poll.timer", out)
+        self.assertIn("disable --now quotafleet-poll.timer", out)
 
     def test_systemd_quoting(self):
         self.assertEqual(service._q("/a b/%h$x"), '"/a b/%%h$$x"')
@@ -114,7 +114,7 @@ class ServiceTest(unittest.TestCase):
             return mock.Mock(returncode=0 if cmd[1] != "print" else 113, stderr="")
         self.run.side_effect = fake_run
         service.install(self.cfg, "poll", platform="darwin")
-        path = os.path.join(self.home, "Library/LaunchAgents/io.github.usage-poller.poll.plist")
+        path = os.path.join(self.home, "Library/LaunchAgents/io.github.quotafleet.poll.plist")
         self.assertTrue(os.path.exists(path))
         self.assertEqual([c[1] for c in calls], ["print", "bootstrap"])   # not loaded -> no bootout
         calls.clear()
@@ -129,7 +129,7 @@ class ServiceTest(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             rc = cli.main(["--config", self.cfg_path, "install", "poll", "--dry-run"])
         self.assertEqual(rc, 0)
-        self.assertIn("usage-poller", buf.getvalue())
+        self.assertIn("quotafleet", buf.getvalue())
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(["--config", self.cfg_path, "uninstall", "serve", "--dry-run"]), 0)
 

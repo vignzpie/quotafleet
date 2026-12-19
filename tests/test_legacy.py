@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 
-from usage_poller import analytics, db, legacy
+from quotafleet import analytics, db, legacy
 
 try:
     from tests.helpers import make_cfg
@@ -92,10 +92,10 @@ class LegacyTest(unittest.TestCase):
         self.assertEqual(db.poll_runs(self.conn)[0]["other_pct"], round(60 - 100 * 500 / 1950, 1))
 
     def test_real_snapshots_file_if_present(self):
-        p = os.environ.get("USAGE_POLLER_LEGACY_JSONL",
+        p = os.environ.get("QUOTAFLEET_LEGACY_JSONL",
                            os.path.join(os.path.dirname(__file__), "..", "data", "snapshots.jsonl"))
         if not os.path.exists(p):
-            self.skipTest("no v0.1 data (set USAGE_POLLER_LEGACY_JSONL)")
+            self.skipTest("no v0.1 data (set QUOTAFLEET_LEGACY_JSONL)")
         c = legacy.import_jsonl(self.conn, p)   # in-memory DB only
         self.assertEqual(c["invalid"], 0)
         self.assertEqual(c["imported"] + c["skipped_incomplete"], c["lines"])

@@ -1,7 +1,7 @@
 import unittest
 
-from usage_poller import config, db, poller
-from usage_poller.models import AccountWindow, UsageDay
+from quotafleet import config, db, poller
+from quotafleet.models import AccountWindow, UsageDay
 
 
 def cfg(**hub):
@@ -31,7 +31,7 @@ class CoreTest(unittest.TestCase):
         db.upsert_usage(conn, [UsageDay("a", "claude_code", today, 250.0)])
         from unittest import mock
         reset = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=3)).isoformat()
-        with mock.patch("usage_poller.account.fetch", return_value=[AccountWindow("t", "week", 40.0, reset)]):
+        with mock.patch("quotafleet.account.fetch", return_value=[AccountWindow("t", "week", 40.0, reset)]):
             c.accounts[0].source = "x"
             r = poller.poll(c, conn, collect=False)[0]
         self.assertEqual(r.local_pct, 25.0)

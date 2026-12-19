@@ -1,4 +1,4 @@
-"""`usage-poller statusline`: a Claude Code status line command.
+"""`quotafleet statusline`: a Claude Code status line command.
 
 Claude Code runs the command on every status refresh with a JSON object on stdin. Since v2.1.80
 that object can carry `rate_limits` ({"five_hour": {...}, "seven_day": {...}}) — the same

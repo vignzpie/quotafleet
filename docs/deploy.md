@@ -1,4 +1,4 @@
-# Deploying usage-poller
+# Deploying quotafleet
 
 Four common setups, from simplest to most involved. Whichever you pick, **exactly one machine
 polls the account** (the *hub*); every other machine is either collected by the hub or pushes to it.
@@ -17,11 +17,11 @@ Python 3.11+ and nothing else from PyPI. `node` is needed on any machine that ru
 (the `claude_code` and `ccusage_agent` sources).
 
 ```bash
-pipx install git+https://github.com/<owner>/usage-poller        # recommended: isolated, on PATH
+pipx install git+https://github.com/vignzpie/quotafleet        # recommended: isolated, on PATH
 # or
-pip install git+https://github.com/<owner>/usage-poller
+pip install git+https://github.com/vignzpie/quotafleet
 # or, from a checkout
-git clone https://github.com/<owner>/usage-poller && cd usage-poller && pip install .
+git clone https://github.com/vignzpie/quotafleet && cd quotafleet && pip install .
 ```
 
 **ccusage** is found in this order: `node_modules/.bin/ccusage` next to the package (only in a
@@ -29,7 +29,7 @@ checkout after `npm ci`), then `ccusage` on `PATH` (`npm i -g ccusage`), then
 `npx -y ccusage@<pinned version>`. With a pip/pipx install the first never applies, so either
 install ccusage globally or let `npx` fetch the pinned version on first use (needs network once).
 
-Background jobs run the same Python that ran `usage-poller install`, so install with the
+Background jobs run the same Python that ran `quotafleet install`, so install with the
 interpreter you intend to keep (pipx's venv is fine).
 
 ## 1. Single machine
@@ -38,17 +38,17 @@ Everything on one laptop or desktop: it polls the account, reads its own `~/.cla
 the dashboard on localhost.
 
 ```bash
-usage-poller init            # detects ~/.claude, ~/.hermes, ~/.codex; writes ~/.config/usage-poller/config.toml
-usage-poller poll            # first snapshot (an empty DB backfills 90 days of local usage)
-usage-poller install poll    # every 5 minutes
-usage-poller install serve   # dashboard at http://127.0.0.1:8787, restarted if it dies
+quotafleet init            # detects ~/.claude, ~/.hermes, ~/.codex; writes ~/.config/quotafleet/config.toml
+quotafleet poll            # first snapshot (an empty DB backfills 90 days of local usage)
+quotafleet install poll    # every 5 minutes
+quotafleet install serve   # dashboard at http://127.0.0.1:8787, restarted if it dies
 ```
 
-- **macOS**: launchd agents `io.github.usage-poller.poll` / `.serve` in `~/Library/LaunchAgents`.
-- **Linux**: systemd user units `usage-poller-poll.service` + `.timer` and `usage-poller-serve.service`
-  in `~/.config/systemd/user`. Logs: `~/.local/state/usage-poller/<job>.log`.
-- Add `--dry-run` to see the exact files and commands first; `usage-poller uninstall <job>` removes them.
-- Elsewhere (or if you prefer cron): `*/5 * * * * usage-poller poll >> ~/usage-poller.log 2>&1`.
+- **macOS**: launchd agents `io.github.quotafleet.poll` / `.serve` in `~/Library/LaunchAgents`.
+- **Linux**: systemd user units `quotafleet-poll.service` + `.timer` and `quotafleet-serve.service`
+  in `~/.config/systemd/user`. Logs: `~/.local/state/quotafleet/<job>.log`.
+- Add `--dry-run` to see the exact files and commands first; `quotafleet uninstall <job>` removes them.
+- Elsewhere (or if you prefer cron): `*/5 * * * * quotafleet poll >> ~/quotafleet.log 2>&1`.
 
 ## 2. A hub on a Raspberry Pi or home server, laptops pushing
 
@@ -63,11 +63,11 @@ serves the dashboard. Laptops push their own daily totals whenever they're onlin
 **On the hub:**
 
 ```bash
-pipx install git+https://github.com/<owner>/usage-poller
-usage-poller init --hub          # also generates [hub] ingest_token
+pipx install git+https://github.com/vignzpie/quotafleet
+quotafleet init --hub          # also generates [hub] ingest_token
 ```
 
-Edit `~/.config/usage-poller/config.toml`:
+Edit `~/.config/quotafleet/config.toml`:
 
 ```toml
 [hub]
@@ -84,23 +84,23 @@ remote = true                    # pushes; the hub never tries to collect it
 ```
 
 ```bash
-usage-poller install poll
-usage-poller install serve
+quotafleet install poll
+quotafleet install serve
 loginctl enable-linger "$USER"   # Linux: keep user services running without a login session
 ```
 
 **On each laptop:**
 
 ```bash
-pipx install git+https://github.com/<owner>/usage-poller
-usage-poller init --agent https://usage.example.net   # your hub's URL
-# put the hub's ingest token in [agent] token (or export USAGE_POLLER_TOKEN)
-usage-poller push                # test once
-usage-poller install push        # every 5 minutes
+pipx install git+https://github.com/vignzpie/quotafleet
+quotafleet init --agent https://usage.example.net   # your hub's URL
+# put the hub's ingest token in [agent] token (or export QUOTAFLEET_TOKEN)
+quotafleet push                # test once
+quotafleet install push        # every 5 minutes
 ```
 
 Pushes that fail (laptop offline, hub rebooting) are spooled under
-`~/.local/state/usage-poller/spool/` and sent next time. Every push re-sends the last 35 days and
+`~/.local/state/quotafleet/spool/` and sent next time. Every push re-sends the last 35 days and
 the hub upserts, so nothing is double-counted.
 
 **Account source.** Pick one machine to read the account %:
@@ -108,19 +108,19 @@ the hub upserts, so nothing is double-counted.
 - the hub itself with `source = "oauth"` (Claude Code logged in there) or `"hermes"`;
 - or a laptop: set `[agent] account = true` there so it pushes the account windows, and set
   `[account] source = "statusline"` on the hub, which then uses the latest stored windows
-  without any network call. The same works for windows recorded by `usage-poller statusline`.
+  without any network call. The same works for windows recorded by `quotafleet statusline`.
 
 If the hub can reach a machine over ssh, it can *collect* it instead of the machine pushing
 (rsync the logs, or run ccusage remotely); see the README's *Multi-device setups*.
 
 ## 3. Docker
 
-The image runs the hub: `usage-poller serve` plus a loop that runs `usage-poller poll` every
+The image runs the hub: `quotafleet serve` plus a loop that runs `quotafleet poll` every
 `POLL_INTERVAL` seconds. It contains node and a pinned ccusage, so the `claude_code` source works
 on a mounted `~/.claude`.
 
 ```bash
-git clone https://github.com/<owner>/usage-poller && cd usage-poller
+git clone https://github.com/vignzpie/quotafleet && cd quotafleet
 cp config.example.toml config.toml      # then edit it, see below
 docker compose up -d --build
 open http://127.0.0.1:8787              # or xdg-open
@@ -132,9 +132,9 @@ What `compose.yaml` sets up:
 |---|---|
 | Config | `./config.toml` → `/config/config.toml` (read-only) |
 | Claude Code logs | `~/.claude` → `/home/app/.claude` (read-only) |
-| Database | named volume `usage-data` → `/home/app/.local/share/usage-poller` (the default `[hub] db`) |
-| Dashboard | `127.0.0.1:8787` on the host (`USAGE_POLLER_PORT` to change) |
-| Env | `POLL_INTERVAL` (default 300; `0` = serve only), `LISTEN` (default `0.0.0.0:8787` inside the container), `USAGE_POLLER_TOKEN` (ingest token) |
+| Database | named volume `usage-data` → `/home/app/.local/share/quotafleet` (the default `[hub] db`) |
+| Dashboard | `127.0.0.1:8787` on the host (`QUOTAFLEET_PORT` to change) |
+| Env | `POLL_INTERVAL` (default 300; `0` = serve only), `LISTEN` (default `0.0.0.0:8787` inside the container), `QUOTAFLEET_TOKEN` (ingest token) |
 
 A minimal container config:
 
@@ -170,18 +170,18 @@ install). Don't copy them into the image. Instead use:
 
 - The image runs as uid 1000. If `~/.claude` on a Linux host belongs to another uid, build with
   `APP_UID=$(id -u) APP_GID=$(id -g) docker compose build`.
-- Run any command in the container: `docker compose run --rm usage-poller export --format csv`,
-  or `docker compose exec usage-poller usage-poller-entrypoint report`.
+- Run any command in the container: `docker compose run --rm quotafleet export --format csv`,
+  or `docker compose exec quotafleet quotafleet-entrypoint report`.
 - To accept pushes, set an ingest token and put a TLS reverse proxy in front (below); the compose
   file publishes on the host's loopback only on purpose.
 - Keep the database on a local volume. SQLite in WAL mode over a network filesystem, or a Docker
   Desktop bind mount shared with host processes, can corrupt it or lose writes.
-- Build without compose: `docker build -t usage-poller .`, then
-  `docker run -d -p 127.0.0.1:8787:8787 -v "$PWD/config.toml:/config/config.toml:ro" -v "$HOME/.claude:/home/app/.claude:ro" -v usage-data:/home/app/.local/share/usage-poller usage-poller`.
+- Build without compose: `docker build -t quotafleet .`, then
+  `docker run -d -p 127.0.0.1:8787:8787 -v "$PWD/config.toml:/config/config.toml:ro" -v "$HOME/.claude:/home/app/.claude:ro" -v usage-data:/home/app/.local/share/quotafleet quotafleet`.
 
 ## Reverse proxy and TLS
 
-`usage-poller serve` speaks plain HTTP and binds to `127.0.0.1:8787` by default. To reach it from
+`quotafleet serve` speaks plain HTTP and binds to `127.0.0.1:8787` by default. To reach it from
 other machines, keep it on loopback and put a reverse proxy with TLS in front, or use a private
 network such as WireGuard or Tailscale.
 
@@ -216,44 +216,44 @@ server {
 }
 ```
 
-Then point agents at `https://usage.example.net` (`usage-poller init --agent https://usage.example.net`).
+Then point agents at `https://usage.example.net` (`quotafleet init --agent https://usage.example.net`).
 
 ## Backups
 
-Everything is in one SQLite file (`[hub] db`, default `~/.local/share/usage-poller/usage.db`).
+Everything is in one SQLite file (`[hub] db`, default `~/.local/share/quotafleet/usage.db`).
 Copying it with `cp` while a poll is writing can produce a torn copy. Use SQLite's online backup instead:
 
 ```bash
-sqlite3 ~/.local/share/usage-poller/usage.db ".backup '/backups/usage-$(date +%F).db'"
+sqlite3 ~/.local/share/quotafleet/usage.db ".backup '/backups/usage-$(date +%F).db'"
 ```
 
 Without the `sqlite3` CLI (it uses the same backup API):
 
 ```bash
 python3 -c "import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()" \
-  ~/.local/share/usage-poller/usage.db /backups/usage-$(date +%F).db
+  ~/.local/share/quotafleet/usage.db /backups/usage-$(date +%F).db
 ```
 
 In Docker, back up from inside the container to a mounted directory, or stop it and copy the volume:
 
 ```bash
-docker compose exec usage-poller python -c "import sqlite3; s=sqlite3.connect('/home/app/.local/share/usage-poller/usage.db'); d=sqlite3.connect('/home/app/.local/share/usage-poller/backup.db'); s.backup(d); d.close(); s.close()"
-docker compose cp usage-poller:/home/app/.local/share/usage-poller/backup.db ./usage-$(date +%F).db
+docker compose exec quotafleet python -c "import sqlite3; s=sqlite3.connect('/home/app/.local/share/quotafleet/usage.db'); d=sqlite3.connect('/home/app/.local/share/quotafleet/backup.db'); s.backup(d); d.close(); s.close()"
+docker compose cp quotafleet:/home/app/.local/share/quotafleet/backup.db ./usage-$(date +%F).db
 ```
 
 A nightly cron entry with the first command plus `find /backups -name 'usage-*.db' -mtime +30 -delete`
-is plenty. To restore, stop the jobs (`usage-poller uninstall poll` / `serve`, or `docker compose stop`),
+is plenty. To restore, stop the jobs (`quotafleet uninstall poll` / `serve`, or `docker compose stop`),
 put the backup in place as `usage.db`, delete any leftover `usage.db-wal` and `usage.db-shm`, and start
 them again.
 
-For a portable copy of the data (not a restorable backup), use `usage-poller export`, e.g.
-`usage-poller export --what daily --format csv --out usage-daily.csv`.
+For a portable copy of the data (not a restorable backup), use `quotafleet export`, e.g.
+`quotafleet export --what daily --format csv --out usage-daily.csv`.
 
 ## Upgrading
 
 ```bash
-pipx upgrade usage-poller          # or: pip install -U git+https://github.com/<owner>/usage-poller
-usage-poller install poll          # re-run so the job points at the current interpreter
+pipx upgrade quotafleet          # or: pip install -U git+https://github.com/vignzpie/quotafleet
+quotafleet install poll          # re-run so the job points at the current interpreter
 ```
 
 The database schema migrates itself on first open. In Docker: `git pull && docker compose up -d --build`.

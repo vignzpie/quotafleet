@@ -7,7 +7,7 @@ import tomllib
 import unittest
 from unittest import mock
 
-from usage_poller import cli, config, setup
+from quotafleet import cli, config, setup
 
 
 class InitTest(unittest.TestCase):
@@ -17,7 +17,7 @@ class InitTest(unittest.TestCase):
         mock.patch.dict(os.environ, {"HOME": self.home}).start()
         self.which = mock.patch("shutil.which", return_value=None).start()
         self.out = []
-        self.path = os.path.join(self.home, ".config/usage-poller/config.toml")
+        self.path = os.path.join(self.home, ".config/quotafleet/config.toml")
 
     def tearDown(self):
         mock.patch.stopall()

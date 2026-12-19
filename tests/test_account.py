@@ -8,8 +8,8 @@ import unittest
 import urllib.error
 from unittest import mock
 
-from usage_poller import account, config, db, poller
-from usage_poller.config import AccountCfg
+from quotafleet import account, config, db, poller
+from quotafleet.config import AccountCfg
 
 FIX = os.path.join(os.path.dirname(__file__), "fixtures")
 FAKE_TOKEN = "sk-ant-oat01-FAKE-test-token-not-real"
@@ -38,7 +38,7 @@ def http_error(code, headers=None):
 
 class HermesTest(unittest.TestCase):
     def test_windows_and_details(self):
-        with mock.patch("usage_poller.account.run", return_value=fixture("hermes_usage.json")):
+        with mock.patch("quotafleet.account.run", return_value=fixture("hermes_usage.json")):
             wins = account.fetch(AccountCfg(source="hermes"))
         self.assertEqual([w.window for w in wins], ["week", "week_fable"])
         self.assertEqual(wins[0].used_pct, 93.0)
@@ -60,7 +60,7 @@ class HermesTest(unittest.TestCase):
         self.assertEqual(p["surfaces"], {"Claude Code": 97.5, "Chats": 2.5})
 
     def test_unavailable(self):
-        with mock.patch("usage_poller.account.run", return_value=json.dumps({"unavailable_reason": "logged out"})):
+        with mock.patch("quotafleet.account.run", return_value=json.dumps({"unavailable_reason": "logged out"})):
             with self.assertRaisesRegex(RuntimeError, "logged out"):
                 account.fetch(AccountCfg(source="hermes"))
 
@@ -122,13 +122,13 @@ class OauthFetchTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.cache = os.path.join(self.tmp.name, "usage.db.account-cache.json")
         self.acc = AccountCfg(id="default", source="oauth", options={})
-        p = mock.patch("usage_poller.account.read_token", return_value=(FAKE_TOKEN, (NOW + 3600) * 1000))
+        p = mock.patch("quotafleet.account.read_token", return_value=(FAKE_TOKEN, (NOW + 3600) * 1000))
         self.read_token = p.start()
         self.addCleanup(p.stop)
         self.addCleanup(self.tmp.cleanup)
 
     def urlopen_ok(self):
-        return mock.patch("usage_poller.account._urlopen", return_value=FakeResp(fixture("oauth_usage.json").encode()))
+        return mock.patch("quotafleet.account._urlopen", return_value=FakeResp(fixture("oauth_usage.json").encode()))
 
     def test_success_request_and_cache(self):
         with self.urlopen_ok() as m:
@@ -136,7 +136,7 @@ class OauthFetchTest(unittest.TestCase):
         req = m.call_args.args[0]
         self.assertEqual(req.full_url, "https://api.anthropic.com/api/oauth/usage")
         self.assertEqual(req.get_header("Anthropic-beta"), "oauth-2025-04-20")
-        self.assertTrue(req.get_header("User-agent").startswith("usage-poller/"))
+        self.assertTrue(req.get_header("User-agent").startswith("quotafleet/"))
         self.assertIsNone(req.get_header("Authorization"))   # stripped after the call
         self.assertIn("week", {w.window for w in wins})
         with open(self.cache) as f:
@@ -151,14 +151,14 @@ class OauthFetchTest(unittest.TestCase):
         def fake(req, timeout):
             seen["auth"] = req.get_header("Authorization")
             return FakeResp(b"{}")
-        with mock.patch("usage_poller.account._urlopen", side_effect=fake):
+        with mock.patch("quotafleet.account._urlopen", side_effect=fake):
             account.fetch_oauth(self.acc, self.cache, now=NOW)
         self.assertEqual(seen["auth"], "Bearer " + FAKE_TOKEN)
 
     def test_serves_cache_within_min_interval(self):
         with self.urlopen_ok():
             account.fetch_oauth(self.acc, self.cache, now=NOW)
-        with mock.patch("usage_poller.account._urlopen") as m:
+        with mock.patch("quotafleet.account._urlopen") as m:
             wins = account.fetch_oauth(self.acc, self.cache, now=NOW + 60)
         m.assert_not_called()
         self.assertTrue(all(w.raw["cached"] for w in wins))
@@ -170,10 +170,10 @@ class OauthFetchTest(unittest.TestCase):
     def test_429_with_cache_backs_off(self):
         with self.urlopen_ok():
             account.fetch_oauth(self.acc, self.cache, now=NOW)
-        with mock.patch("usage_poller.account._urlopen", side_effect=http_error(429, {"Retry-After": "600"})):
+        with mock.patch("quotafleet.account._urlopen", side_effect=http_error(429, {"Retry-After": "600"})):
             wins = account.fetch_oauth(self.acc, self.cache, now=NOW + 200)
         self.assertTrue(all(w.raw["cached"] and w.raw["stale"] for w in wins))
-        with mock.patch("usage_poller.account._urlopen") as m:          # still backing off: no request
+        with mock.patch("quotafleet.account._urlopen") as m:          # still backing off: no request
             wins = account.fetch_oauth(self.acc, self.cache, now=NOW + 500)
         m.assert_not_called()
         self.assertTrue(wins[0].raw["cached"])
@@ -182,10 +182,10 @@ class OauthFetchTest(unittest.TestCase):
         m.assert_called_once()
 
     def test_429_without_cache_raises(self):
-        with mock.patch("usage_poller.account._urlopen", side_effect=http_error(429)):
+        with mock.patch("quotafleet.account._urlopen", side_effect=http_error(429)):
             with self.assertRaisesRegex(RuntimeError, "429.*300s"):
                 account.fetch_oauth(self.acc, self.cache, now=NOW)
-        with mock.patch("usage_poller.account._urlopen") as m:
+        with mock.patch("quotafleet.account._urlopen") as m:
             with self.assertRaisesRegex(RuntimeError, "rate-limited"):
                 account.fetch_oauth(self.acc, self.cache, now=NOW + 10)
         m.assert_not_called()
@@ -204,7 +204,7 @@ class OauthFetchTest(unittest.TestCase):
         self.assertEqual(ra("Thu, 01 Jan 1970 00:01:40 -0000", 40.0), 60.0)  # naive date = GMT, not local time
 
     def test_429_with_infinite_retry_after_does_not_crash(self):
-        with mock.patch("usage_poller.account._urlopen", side_effect=http_error(429, {"Retry-After": "inf"})):
+        with mock.patch("quotafleet.account._urlopen", side_effect=http_error(429, {"Retry-After": "inf"})):
             with self.assertRaisesRegex(RuntimeError, "300s"):
                 account.fetch_oauth(self.acc, self.cache, now=NOW)
         with open(self.cache, "w") as f:
@@ -216,7 +216,7 @@ class OauthFetchTest(unittest.TestCase):
         errors = [http_error(500), http_error(401), http_error(302), http_error(429),
                   urllib.error.URLError("offline"), TimeoutError("timed out"), ConnectionResetError()]
         for err in errors:
-            with mock.patch("usage_poller.account._urlopen", side_effect=err):
+            with mock.patch("quotafleet.account._urlopen", side_effect=err):
                 with self.assertRaises(Exception) as cm:
                     account.fetch_oauth(self.acc, None, now=NOW)
             e = cm.exception
@@ -233,7 +233,7 @@ class OauthFetchTest(unittest.TestCase):
     def test_oauth_url_must_be_https(self):
         for url in ["http://api.example.com/usage", "ftp://x", "file:///etc/passwd"]:
             acc = AccountCfg(id="default", source="oauth", options={"url": url})
-            with mock.patch("usage_poller.account._urlopen") as m:
+            with mock.patch("quotafleet.account._urlopen") as m:
                 with self.assertRaises(account.AuthError):
                     account.fetch_oauth(acc, None, now=NOW)
             m.assert_not_called()
@@ -245,7 +245,7 @@ class OauthFetchTest(unittest.TestCase):
         self.assertTrue(https[0]._context.check_hostname)
 
     def test_401_says_open_claude_code_and_never_refreshes(self):
-        with mock.patch("usage_poller.account._urlopen", side_effect=http_error(401)) as m:
+        with mock.patch("quotafleet.account._urlopen", side_effect=http_error(401)) as m:
             with self.assertRaisesRegex(account.AuthError, "open Claude Code once") as cm:
                 account.fetch_oauth(self.acc, self.cache, now=NOW)
         self.assertEqual(m.call_count, 1)
@@ -253,19 +253,19 @@ class OauthFetchTest(unittest.TestCase):
 
     def test_expired_token_no_request(self):
         self.read_token.return_value = (FAKE_TOKEN, (NOW - 1) * 1000)
-        with mock.patch("usage_poller.account._urlopen") as m:
+        with mock.patch("quotafleet.account._urlopen") as m:
             with self.assertRaisesRegex(account.AuthError, "expired.*open Claude Code once"):
                 account.fetch_oauth(self.acc, self.cache, now=NOW)
         m.assert_not_called()
 
     def test_other_errors(self):
-        with mock.patch("usage_poller.account._urlopen", side_effect=http_error(500)):
+        with mock.patch("quotafleet.account._urlopen", side_effect=http_error(500)):
             with self.assertRaisesRegex(RuntimeError, "HTTP 500"):
                 account.fetch_oauth(self.acc, self.cache, now=NOW)
-        with mock.patch("usage_poller.account._urlopen", side_effect=urllib.error.URLError("offline")):
+        with mock.patch("quotafleet.account._urlopen", side_effect=urllib.error.URLError("offline")):
             with self.assertRaisesRegex(RuntimeError, "unreachable"):
                 account.fetch_oauth(self.acc, self.cache, now=NOW)
-        with mock.patch("usage_poller.account._urlopen", return_value=FakeResp(b"<html>")):
+        with mock.patch("quotafleet.account._urlopen", return_value=FakeResp(b"<html>")):
             with self.assertRaisesRegex(RuntimeError, "not JSON"):
                 account.fetch_oauth(self.acc, self.cache, now=NOW)
 

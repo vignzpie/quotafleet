@@ -1,10 +1,10 @@
 """HTTP server: dashboard + JSON API + Prometheus metrics + ingest. Stdlib only.
 
-    usage-poller serve                      # binds to [hub] listen (default 127.0.0.1:8787)
-    python -m usage_poller.server --demo    # seeds a temp DB with a realistic week and serves it
+    quotafleet serve                      # binds to [hub] listen (default 127.0.0.1:8787)
+    python -m quotafleet.server --demo    # seeds a temp DB with a realistic week and serves it
 
 Endpoints
-  GET  /                    dashboard (usage_poller/web/index.html); /static/<file> serves usage_poller/web
+  GET  /                    dashboard (quotafleet/web/index.html); /static/<file> serves quotafleet/web
   GET  /api/status          {account_id: analytics.status(...)} for every configured account
   GET  /api/runs            ?account=&since=&limit=   poll_runs, downsampled to <= 2000 points (last kept)
   GET  /api/daily           ?since=&until=&device=&group=   usage_daily rows; group=source|device sums
@@ -48,7 +48,7 @@ WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 MAX_BODY = 1024 * 1024          # ingest body limit (bytes)
 MAX_POINTS = 2000               # /api/runs downsampling target
 STALE_HOURS = 6                 # fallback "stale" threshold when analytics doesn't provide one
-COOKIE = "usage_poller_token"
+COOKIE = "quotafleet_token"
 REQUEST_TIMEOUT_S = 30          # per-connection socket timeout: a stalled client can't pin a thread forever
 PAGE_CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
             "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -336,14 +336,14 @@ def _label(v: str) -> str:
 
 def metrics_text(conn, cfg) -> str:
     fams = {
-        "usage_poller_account_pct": ("gauge", "Account-wide weekly usage reported by Anthropic (%)"),
-        "usage_poller_local_pct": ("gauge", "Known devices' usage this week as % of the weekly limit"),
-        "usage_poller_other_pct": ("gauge", "Other devices + web: account % minus known local %"),
-        "usage_poller_limit_usd": ("gauge", "Weekly limit in API-equivalent USD used for conversions"),
-        "usage_poller_device_week_usd": ("gauge", "Per-device API-equivalent USD this week"),
-        "usage_poller_window_pct": ("gauge", "Latest used % of each account limit window"),
-        "usage_poller_forecast_hours_to_100": ("gauge", "Forecast hours until 100% (absent if not reached before reset)"),
-        "usage_poller_last_poll_timestamp_seconds": ("gauge", "Unix time of the latest poll"),
+        "quotafleet_account_pct": ("gauge", "Account-wide weekly usage reported by Anthropic (%)"),
+        "quotafleet_local_pct": ("gauge", "Known devices' usage this week as % of the weekly limit"),
+        "quotafleet_other_pct": ("gauge", "Other devices + web: account % minus known local %"),
+        "quotafleet_limit_usd": ("gauge", "Weekly limit in API-equivalent USD used for conversions"),
+        "quotafleet_device_week_usd": ("gauge", "Per-device API-equivalent USD this week"),
+        "quotafleet_window_pct": ("gauge", "Latest used % of each account limit window"),
+        "quotafleet_forecast_hours_to_100": ("gauge", "Forecast hours until 100% (absent if not reached before reset)"),
+        "quotafleet_last_poll_timestamp_seconds": ("gauge", "Unix time of the latest poll"),
     }
     samples: dict[str, list[str]] = {k: [] for k in fams}
     for acc in cfg.accounts:
@@ -351,22 +351,22 @@ def metrics_text(conn, cfg) -> str:
         a = f'account="{_label(acc.id)}"'
         r = st.get("latest") or {}
         if r:
-            samples["usage_poller_account_pct"].append(f"{{{a}}} {_fmt(r.get('account_pct'))}")
-            samples["usage_poller_local_pct"].append(f"{{{a}}} {_fmt(r.get('local_pct'))}")
-            samples["usage_poller_other_pct"].append(f"{{{a}}} {_fmt(r.get('other_pct'))}")
+            samples["quotafleet_account_pct"].append(f"{{{a}}} {_fmt(r.get('account_pct'))}")
+            samples["quotafleet_local_pct"].append(f"{{{a}}} {_fmt(r.get('local_pct'))}")
+            samples["quotafleet_other_pct"].append(f"{{{a}}} {_fmt(r.get('other_pct'))}")
             t = _parse_ts(r.get("ts"))
             if t:
-                samples["usage_poller_last_poll_timestamp_seconds"].append(f"{{{a}}} {_fmt(t.timestamp())}")
+                samples["quotafleet_last_poll_timestamp_seconds"].append(f"{{{a}}} {_fmt(t.timestamp())}")
         if st.get("limit_usd") is not None:
-            samples["usage_poller_limit_usd"].append(f"{{{a}}} {_fmt(st['limit_usd'])}")
+            samples["quotafleet_limit_usd"].append(f"{{{a}}} {_fmt(st['limit_usd'])}")
         for d in st.get("devices") or []:
-            samples["usage_poller_device_week_usd"].append(
+            samples["quotafleet_device_week_usd"].append(
                 f'{{{a},device="{_label(d.get("id"))}"}} {_fmt(d.get("week_usd") or 0)}')
         for name, w in sorted((st.get("windows") or {}).items()):
-            samples["usage_poller_window_pct"].append(f'{{{a},window="{_label(name)}"}} {_fmt(w.get("used_pct"))}')
+            samples["quotafleet_window_pct"].append(f'{{{a},window="{_label(name)}"}} {_fmt(w.get("used_pct"))}')
         h = (st.get("forecast") or {}).get("hours_to_100")
         if h is not None:
-            samples["usage_poller_forecast_hours_to_100"].append(f"{{{a}}} {_fmt(h)}")
+            samples["quotafleet_forecast_hours_to_100"].append(f"{{{a}}} {_fmt(h)}")
     lines = []
     for name, (typ, help_) in fams.items():
         lines += [f"# HELP {name} {help_}", f"# TYPE {name} {typ}"]
@@ -377,7 +377,7 @@ def metrics_text(conn, cfg) -> str:
 # ---------------------------------------------------------------- HTTP
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = f"usage-poller/{__version__}"
+    server_version = f"quotafleet/{__version__}"
     protocol_version = "HTTP/1.1"
     cfg = None              # set by make_server()
     quiet = False
@@ -465,7 +465,7 @@ class Handler(BaseHTTPRequestHandler):
             read_token = ((self.cfg.raw or {}).get("hub") or {}).get("read_token")
             if read_token:
                 if not self._read_ok(query, str(read_token)):
-                    return self._json(401, {"error": "unauthorized"}, {"WWW-Authenticate": 'Bearer realm="usage-poller"'})
+                    return self._json(401, {"error": "unauthorized"}, {"WWW-Authenticate": 'Bearer realm="quotafleet"'})
                 if query.get("token"):  # let the dashboard's follow-up requests authenticate via cookie
                     extra_headers["Set-Cookie"] = self._set_cookie(str(read_token))
             if path in ("/", "/index.html"):
@@ -575,7 +575,7 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True  # never try to reuse a connection whose body we may not have read
         authorized, bound = self._ingest_auth()
         if not authorized:
-            return self._json(401, {"error": "unauthorized"}, {"WWW-Authenticate": 'Bearer realm="usage-poller"'})
+            return self._json(401, {"error": "unauthorized"}, {"WWW-Authenticate": 'Bearer realm="quotafleet"'})
         raw = self._read_body(MAX_BODY)
         try:
             payload = json.loads(raw, parse_constant=_reject_constant)
@@ -600,7 +600,7 @@ class Handler(BaseHTTPRequestHandler):
 def cookie_value(read_token: str) -> str:
     """What the session cookie holds: derived from the read token, so the token itself is never echoed
     back in a response, and a leaked cookie can't be replayed as a Bearer token."""
-    return hmac.new(read_token.encode(), b"usage-poller dashboard cookie v1", "sha256").hexdigest()
+    return hmac.new(read_token.encode(), b"quotafleet dashboard cookie v1", "sha256").hexdigest()
 
 
 def _reject_constant(name: str):
@@ -723,7 +723,7 @@ def serve(cfg, host: str | None = None, port: int | None = None) -> None:
         port = port if port is not None else int(p or 8787)
     srv = make_server(cfg, host, port)
     shown = f"[{host}]" if ":" in host else host
-    print(f"usage-poller dashboard: http://{shown}:{srv.server_address[1]}/", flush=True)
+    print(f"quotafleet dashboard: http://{shown}:{srv.server_address[1]}/", flush=True)
     for w in bind_warnings(cfg, host):
         print(f"WARNING: {w}", file=sys.stderr, flush=True)
     if cfg.ingest_token or ingest.device_tokens(cfg):
@@ -881,7 +881,7 @@ def seed_demo(conn: sqlite3.Connection, now: dt.datetime | None = None, seed: in
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(prog="python -m usage_poller.server", description="usage-poller dashboard server")
+    p = argparse.ArgumentParser(prog="python -m quotafleet.server", description="quotafleet dashboard server")
     p.add_argument("--demo", action="store_true", help="seed a temporary DB with a realistic week and serve it")
     p.add_argument("--empty", action="store_true", help="demo: serve the demo config with an empty DB")
     p.add_argument("--no-polls", action="store_true", help="demo: seed daily usage only (no polls yet)")
@@ -901,7 +901,7 @@ def main(argv=None) -> int:
             p.error(f"{a.db} already exists; refusing to seed demo data into it")
         path = a.db
     else:
-        tmp = tempfile.TemporaryDirectory(prefix="usage-poller-demo-")
+        tmp = tempfile.TemporaryDirectory(prefix="quotafleet-demo-")
         path = os.path.join(tmp.name, "demo.db")
     cfg = demo_config(path)
     conn = db.connect(path)
