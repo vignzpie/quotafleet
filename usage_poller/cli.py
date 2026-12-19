@@ -103,6 +103,11 @@ def cmd_statusline(a):
     return statusline.run(a.config)
 
 
+def cmd_mcp(a):
+    from . import mcp
+    return mcp.serve(a.config)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="usage-poller", description="Track Claude subscription usage across devices.")
     p.add_argument("--config", help="path to config.toml")
@@ -146,6 +151,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_init)
     s = sub.add_parser("statusline", help="Claude Code status line: record rate_limits from stdin, print one line")
     s.set_defaults(fn=cmd_statusline)
+    s = sub.add_parser("mcp", help="read-only MCP server over stdio (for `claude mcp add`)")
+    s.set_defaults(fn=cmd_mcp)
     return p
 
 
