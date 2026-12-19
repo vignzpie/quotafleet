@@ -7,7 +7,8 @@ Endpoints
   GET  /                    dashboard (usage_poller/web/index.html); /static/<file> serves usage_poller/web
   GET  /api/status          {account_id: analytics.status(...)} for every configured account
   GET  /api/runs            ?account=&since=&limit=   poll_runs, downsampled to <= 2000 points (last kept)
-  GET  /api/daily           ?since=&until=&device=    usage_daily rows
+  GET  /api/daily           ?since=&until=&device=&group=   usage_daily rows; group=source|device sums
+                                                      cost/tokens/sessions per date and source (or device)
   GET  /api/account         ?window=&since=&account=  account_windows series
   GET  /api/devices         known devices
   GET  /api/weeks           ?account=&limit=          one row per past week
@@ -140,6 +141,100 @@ def _fallback_forecast(conn, account: str, latest: dict | None, now: dt.datetime
     return out
 
 
+def _week_bounds(conn, cfg, account: str, latest: dict | None, windows: dict, now: dt.datetime) -> dict:
+    """The current weekly cycle, even before its first poll.
+
+    basis: "poll" (latest poll's resets_at is still ahead), "account_window" (latest week window),
+    "inferred" (an older resets_at rolled forward in 7-day steps), or "rolling" (no reset known:
+    the last 7 local days). start_date is week_start's local date in the hub timezone; usage_daily
+    rows with date >= start_date count toward this week (same rule as analytics.device_rows).
+    """
+    tz = cfg.tz
+    week_win = (windows or {}).get("week") or {}
+    cands = [("poll", (latest or {}).get("resets_at")), ("account_window", week_win.get("resets_at"))]
+    row = conn.execute("SELECT resets_at FROM poll_runs WHERE account=? AND resets_at IS NOT NULL "
+                       "ORDER BY ts DESC LIMIT 1", (account,)).fetchone()
+    cands.append(("inferred", row["resets_at"] if row else None))
+    basis, resets = None, None
+    for b, v in cands:
+        t = _parse_ts(v)
+        if t is None:
+            continue
+        if t > now:
+            basis, resets = b, t
+            break
+        if resets is None:  # in the past: remember the newest one, roll it forward below
+            basis, resets = "inferred", t
+    if resets is not None:
+        while resets <= now:
+            resets += dt.timedelta(days=7)
+        start = resets - dt.timedelta(days=7)
+    else:
+        basis = "rolling"
+        local_midnight = now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+        start = local_midnight - dt.timedelta(days=6)
+    return {"week_start": _iso(start), "resets_at": _iso(resets) if resets else None,
+            "start_date": start.astimezone(tz).date().isoformat(), "basis": basis}
+
+
+def _usage_by_device_source(conn, since_date: str) -> dict[str, dict[str, float]]:
+    out: dict[str, dict[str, float]] = {}
+    for r in conn.execute("SELECT device, source, sum(cost_usd) c FROM usage_daily WHERE date >= ? "
+                          "GROUP BY device, source", (since_date,)):
+        out.setdefault(r["device"], {})[r["source"]] = round(r["c"] or 0.0, 2)
+    return out
+
+
+def _enrich_week(conn, cfg, account: str, st: dict, now: dt.datetime) -> None:
+    """Add st["week"] and per-device `sources` ($ this week by source), and fill device week_usd from
+    usage_daily when there is no poll for the current week yet."""
+    week = _week_bounds(conn, cfg, account, st.get("latest"), st.get("windows") or {}, now)
+    st.setdefault("week", week)
+    week = st["week"] if isinstance(st.get("week"), dict) else week
+    since = week.get("start_date")
+    if not since:
+        return
+    by_src = _usage_by_device_source(conn, since)
+    devs = st.get("devices") if isinstance(st.get("devices"), list) else []
+    seen = set()
+    for d in devs:
+        if not isinstance(d, dict) or "id" not in d:
+            continue
+        seen.add(d["id"])
+        srcs = by_src.get(d["id"], {})
+        d.setdefault("sources", srcs)
+        if week.get("basis") != "poll" and srcs:
+            d["week_usd"] = round(sum(srcs.values()), 2)
+    for dev_id in sorted(set(by_src) - seen):  # usage from a device nobody registered
+        srcs = by_src[dev_id]
+        devs.append({"id": dev_id, "name": dev_id, "kind": "unregistered", "last_seen": None,
+                     "week_usd": round(sum(srcs.values()), 2), "stale": True, "sources": srcs})
+
+
+def _tag_alerts(conn, account: str, items) -> list:
+    """Give every alert a `kind` and a `suppressed` flag. Dedupe rows such as "(covered by 90%)"
+    (lower thresholds crossed together with a higher one) are suppressed: never sent, just recorded."""
+    if not isinstance(items, list):
+        return []
+    kinds = {}
+    if any(isinstance(a, dict) and "kind" not in a for a in items):
+        try:
+            kinds = {(r["ts"], r["message"]): r["kind"] for r in conn.execute(
+                "SELECT ts, kind, message FROM alerts WHERE account=? ORDER BY ts DESC LIMIT 500", (account,))}
+        except sqlite3.Error:
+            kinds = {}
+    out = []
+    for a in items:
+        if not isinstance(a, dict):
+            continue
+        a = dict(a)
+        a.setdefault("kind", kinds.get((a.get("ts"), a.get("message"))))
+        msg = str(a.get("message") or "")
+        a["suppressed"] = bool(a.get("suppressed")) or a.get("kind") == "suppressed" or msg.startswith("(")
+        out.append(a)
+    return out
+
+
 def status(conn, cfg, account: str) -> dict:
     """analytics.status(), with every contract key filled in so the dashboard never has to guess."""
     try:
@@ -165,6 +260,11 @@ def status(conn, cfg, account: str) -> dict:
         st["devices"] = _fallback_devices(conn, cfg, latest, now)
     st.setdefault("anomalies", [])
     st.setdefault("alerts", [])
+    st["alerts"] = _tag_alerts(conn, account, st["alerts"])
+    try:
+        _enrich_week(conn, cfg, account, st, now)
+    except Exception:  # extras only; never break /api/status over them
+        traceback.print_exc()
     return st
 
 
@@ -446,8 +546,37 @@ def api_runs(h, conn, q):
     return downsample(rows, limit)
 
 
+DAILY_GROUPS = ("source", "device")
+
+
+def daily_grouped(rows: list[dict], group: str) -> list[dict]:
+    """Sum usage_daily rows per (date, group key). Output sorted by date, then key."""
+    acc: dict[tuple[str, str], dict] = {}
+    for r in rows:
+        k = (r["date"], r[group])
+        a = acc.setdefault(k, {"date": r["date"], group: r[group], "cost_usd": 0.0, "tokens": 0, "sessions": 0,
+                               ("devices" if group == "source" else "sources"): []})
+        a["cost_usd"] += float(r.get("cost_usd") or 0)
+        a["tokens"] += int(r.get("tokens") or 0)
+        a["sessions"] += int(r.get("sessions") or 0)
+        other = r["device"] if group == "source" else r["source"]
+        lst = a["devices" if group == "source" else "sources"]
+        if other not in lst:
+            lst.append(other)
+    out = []
+    for k in sorted(acc):
+        a = acc[k]
+        a["cost_usd"] = round(a["cost_usd"], 4)
+        out.append(a)
+    return out
+
+
 def api_daily(h, conn, q):
-    return db.usage_daily(conn, since=_q(q, "since"), until=_q(q, "until"), device=_q(q, "device"))
+    group = _q(q, "group")
+    if group is not None and group not in DAILY_GROUPS:
+        raise HTTPError(400, "group must be one of: " + ", ".join(DAILY_GROUPS))
+    rows = db.usage_daily(conn, since=_q(q, "since"), until=_q(q, "until"), device=_q(q, "device"))
+    return daily_grouped(rows, group) if group else rows
 
 
 def api_account(h, conn, q):
@@ -503,24 +632,39 @@ def serve(cfg, host: str | None = None, port: int | None = None) -> None:
 # ---------------------------------------------------------------- demo data
 
 DEMO_DEVICES = [  # id, name, kind, $/hour at peak, active hours (local), last seen offset (h)
-    ("mac", "MacBook", "collected", 12.0, (9, 23), 0.1),
+    ("laptop", "Laptop", "collected", 12.0, (9, 23), 0.1),
     ("work-laptop", "Work laptop", "pushed", 11.0, (10, 19), 0.4),
-    ("pi", "Raspberry Pi", "collected", 2.2, (0, 24), 9.5),
-    ("studio", "Mac Studio", "pushed", 6.0, (14, 22), 1.2),
+    ("pi", "Pi", "collected", 2.2, (0, 24), 9.5),
+    ("desktop", "Desktop", "pushed", 6.0, (14, 22), 1.2),
 ]
+# Each device's spend is split across its sources by these shares (several sources per device).
+DEMO_SOURCES = {
+    "laptop": [("claude_code", 0.55), ("hermes:research", 0.30), ("hermes:default", 0.15)],
+    "work-laptop": [("claude_code", 0.8), ("hermes:default", 0.2)],
+    "pi": [("hermes:research", 1.0)],
+    "desktop": [("claude_code", 0.7), ("codex", 0.3)],
+}
 DEMO_LIMIT = 1950.0
+# A second account (e.g. a work subscription): only "work-laptop" counts toward it, other reset time.
+DEMO_ACCOUNTS = [("default", None), ("work", ["work-laptop"])]
 
 
 def demo_config(db_path: str, **hub):
     from . import config
     return config.load(data={
         "hub": {"db": db_path, "timezone": "UTC", "limit_usd": DEMO_LIMIT, **hub},
-        "account": {"id": "default", "source": "none"},
+        "accounts": [{"id": a, "source": "none"} for a, _ in DEMO_ACCOUNTS],
         "devices": [{"id": d[0], "name": d[1], "remote": d[2] == "pushed", "sources": []} for d in DEMO_DEVICES]})
 
 
-def seed_demo(conn: sqlite3.Connection, now: dt.datetime | None = None, seed: int = 7, past_weeks: int = 5) -> dict:
-    """Fill `conn` with ~6 weeks of synthetic multi-device data ending at `now` (UTC). Deterministic per seed."""
+def seed_demo(conn: sqlite3.Connection, now: dt.datetime | None = None, seed: int = 7, past_weeks: int = 5,
+              local_only_weeks: int = 2, polls: bool = True) -> dict:
+    """Fill `conn` with ~6 weeks of synthetic multi-device data ending at `now` (UTC). Deterministic per seed.
+
+    The oldest `local_only_weeks` past weeks have polls without an account % (as before the account
+    source was set up). polls=False seeds only usage_daily + devices (the "before the first poll" view).
+    """
+    from . import alerts as alerts_mod
     from .models import AccountWindow, PollRun, UsageDay
     rng = random.Random(seed)
     now = (now or _now()).replace(microsecond=0)
@@ -544,7 +688,7 @@ def seed_demo(conn: sqlite3.Connection, now: dt.datetime | None = None, seed: in
             v = peak * mood * (rng.random() ** 1.6) * (1.6 if on else 0.08) * (0.45 if weekend and dev_id == "work-laptop" else 1)
             spend[dev_id].append(round(v, 4))
         spend["_web"].append(round((11.0 if 8 <= t.hour < 22 else 1.0) * mood * rng.random() ** 2, 4))
-    # usage_daily: one row per device/source/day
+    # usage_daily: one row per device/source/day (only hours up to `now`)
     daily: dict[tuple[str, str], float] = {}
     for dev_id in spend:
         if dev_id == "_web":
@@ -554,63 +698,86 @@ def seed_demo(conn: sqlite3.Connection, now: dt.datetime | None = None, seed: in
             daily[(dev_id, day)] = daily.get((dev_id, day), 0) + v
     rows = []
     for (dev_id, day), c in daily.items():
-        split = 0.7 if dev_id != "pi" else 1.0
-        rows.append(UsageDay(dev_id, "claude_code", day, round(c * split, 2), int(c * split * 52000),
-                             {"claude-opus": round(c * split * .8, 2), "claude-sonnet": round(c * split * .2, 2)},
-                             sessions=rng.randint(1, 9)))
-        if split < 1:
-            rows.append(UsageDay(dev_id, "hermes:research", day, round(c * (1 - split), 2), int(c * (1 - split) * 61000),
-                                 {"claude-sonnet": round(c * (1 - split), 2)}, sessions=rng.randint(1, 4)))
+        for src, share in DEMO_SOURCES[dev_id]:
+            v = c * share
+            models = ({"claude-opus": round(v * .8, 2), "claude-sonnet": round(v * .2, 2)} if src != "codex"
+                      else {"gpt-5": round(v, 2)})
+            rows.append(UsageDay(dev_id, src, day, round(v, 2), int(v * 52000), models, sessions=rng.randint(1, 9)))
     db.upsert_usage(conn, rows)
     for dev_id, name, kind, _, _, seen_h in DEMO_DEVICES:
         db.upsert_device(conn, dev_id, name, kind, {"demo": True}, seen_at=_iso(now - dt.timedelta(hours=seen_h)))
-    # poll runs: every 3h in past weeks, every 30 min in the current week
+    if not polls:
+        return {"runs": 0, "usage_rows": len(rows), "resets_at": _iso(resets), "week_start": _iso(cur_start)}
+
+    def cum(dev_id, lo_t, t):
+        lo = int((lo_t - first).total_seconds() // 3600)
+        hi = int((t - first).total_seconds() // 3600)
+        frac = ((t - first).total_seconds() % 3600) / 3600
+        return sum(spend[dev_id][max(lo, 0):hi]) + (spend[dev_id][hi] * frac if hi < hours else 0)
+
     n_runs = 0
-    wstart = oldest_week
-    while wstart <= cur_start:
-        wreset = wstart + dt.timedelta(days=7)
-        step = dt.timedelta(minutes=30) if wstart == cur_start else dt.timedelta(hours=3)
-        t = wstart + step
-        end = min(wreset - dt.timedelta(minutes=1), now)
-        wins = []
-        while t <= end:
-            lo = int((wstart - first).total_seconds() // 3600)
-            hi = int((t - first).total_seconds() // 3600)
-            frac = ((t - first).total_seconds() % 3600) / 3600
-            by_dev = {}
-            for dev_id in [d[0] for d in DEMO_DEVICES]:
-                s = sum(spend[dev_id][max(lo, 0):hi]) + (spend[dev_id][hi] * frac if hi < hours else 0)
-                by_dev[dev_id] = round(s, 2)
-            web = sum(spend["_web"][max(lo, 0):hi])
-            local = round(sum(by_dev.values()), 2)
-            local_pct = round(100 * local / DEMO_LIMIT, 1)
-            acct = round(100 * (local + web) / DEMO_LIMIT * (0.97 + rng.random() * 0.06), 0)
-            acct = max(acct, local_pct)
-            run = PollRun(ts=_iso(t), account="default", week_start=_iso(wstart), resets_at=_iso(wreset),
-                          account_pct=acct, local_usd=local, limit_usd=DEMO_LIMIT, local_pct=local_pct,
-                          other_pct=round(acct - local_pct, 1), by_device=by_dev, errors=[])
-            db.insert_poll_run(conn, run)
-            wins.append(AccountWindow(_iso(t), "week", acct, _iso(wreset)))
-            n_runs += 1
-            t += step
-        db.insert_account_windows(conn, wins)
-        wstart = wreset
-    # other windows, latest snapshot only
-    last = db.latest_poll_run(conn)
-    ts = last["ts"]
-    acct = last["account_pct"] or 0
-    db.insert_account_windows(conn, [
-        AccountWindow(ts, "five_hour", 38.0, _iso(now + dt.timedelta(hours=2, minutes=40))),
-        AccountWindow(ts, "week_opus", round(acct * 0.82), _iso(resets)),
-        AccountWindow(ts, "week_sonnet", round(acct * 0.31), _iso(resets)),
-        AccountWindow(ts, "extra_usage", 4.0, None),
-    ])
+    for acc, acc_devs in DEMO_ACCOUNTS:
+        devs = acc_devs or [d[0] for d in DEMO_DEVICES]
+        web_share = 1.0 if acc_devs is None else 0.35
+        offset = dt.timedelta(0) if acc_devs is None else dt.timedelta(days=3, hours=5)
+        a_resets = resets + offset
+        a_cur_start = a_resets - dt.timedelta(days=7)
+        # poll runs: every 3h in past weeks, every 30 min in the current week (second account: current + 1 past)
+        n_past = past_weeks if acc_devs is None else min(1, past_weeks)
+        wstart = a_cur_start - dt.timedelta(days=7 * n_past)
+        week_i = 0
+        while wstart <= a_cur_start:
+            wreset = wstart + dt.timedelta(days=7)
+            local_only = acc_devs is None and week_i < min(local_only_weeks, past_weeks)
+            step = dt.timedelta(minutes=30) if wstart == a_cur_start else dt.timedelta(hours=3)
+            t = wstart + step
+            end = min(wreset - dt.timedelta(minutes=1), now)
+            wins = []
+            while t <= end:
+                by_dev = {d: round(cum(d, wstart, t), 2) for d in devs}
+                web = cum("_web", wstart, t) * web_share
+                local = round(sum(by_dev.values()), 2)
+                local_pct = round(100 * local / DEMO_LIMIT, 1)
+                acct = round(100 * (local + web) / DEMO_LIMIT * (0.97 + rng.random() * 0.06), 0)
+                acct = None if local_only else max(acct, local_pct)
+                db.insert_poll_run(conn, PollRun(
+                    ts=_iso(t), account=acc, week_start=_iso(wstart), resets_at=_iso(wreset), account_pct=acct,
+                    local_usd=local, limit_usd=DEMO_LIMIT, local_pct=local_pct,
+                    other_pct=None if acct is None else round(acct - local_pct, 1), by_device=by_dev, errors=[]))
+                if acct is not None:
+                    wins.append(AccountWindow(_iso(t), "week", acct, _iso(wreset), account=acc))
+                n_runs += 1
+                t += step
+            db.insert_account_windows(conn, wins)
+            wstart = wreset
+            week_i += 1
+        # other windows, latest snapshot only
+        last = db.latest_poll_run(conn, acc)
+        ts, pct = last["ts"], last["account_pct"] or 0
+        db.insert_account_windows(conn, [
+            AccountWindow(ts, "five_hour", 38.0 if acc_devs is None else 12.0,
+                          _iso(now + dt.timedelta(hours=2, minutes=40)), account=acc),
+            AccountWindow(ts, "week_opus", round(pct * 0.82), _iso(a_resets), account=acc),
+            AccountWindow(ts, "week_sonnet", round(pct * 0.31), _iso(a_resets), account=acc),
+        ] + ([AccountWindow(ts, "extra_usage", 4.0, None, account=acc)] if acc_devs is None else []))
+        # alerts, including the "(covered by …)" dedupe rows the dashboard must hide
+        for i, (th, covered) in enumerate([(50, False), (75, True), (90, False)] if acc_devs is None else [(50, False)]):
+            ts_a = _iso(now - dt.timedelta(hours=30 - 9 * i))
+            msg = f"[{acc}] Weekly usage at {th}% (crossed {th}%)" if not covered else "(covered by 90%)"
+            alerts_mod.record(conn, acc, "threshold", f"threshold:demo:{th}", msg, ts=ts_a)
+        if acc_devs is None:
+            for k in range(12):  # older weeks' alerts, to exercise "show all"
+                ts_a = _iso(cur_start - dt.timedelta(days=1 + k // 3, hours=3 * k))
+                msg = "(covered by 75%)" if k % 4 == 1 else f"[{acc}] Weekly usage at {50 + 5 * (k % 5)}% (past week)"
+                alerts_mod.record(conn, acc, "threshold", f"threshold:demo-old:{k}", msg, ts=ts_a)
     return {"runs": n_runs, "usage_rows": len(rows), "resets_at": _iso(resets), "week_start": _iso(cur_start)}
 
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="python -m usage_poller.server", description="usage-poller dashboard server")
     p.add_argument("--demo", action="store_true", help="seed a temporary DB with a realistic week and serve it")
+    p.add_argument("--empty", action="store_true", help="demo: serve the demo config with an empty DB")
+    p.add_argument("--no-polls", action="store_true", help="demo: seed daily usage only (no polls yet)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=0, help="0 = pick a free port (default)")
     p.add_argument("--db", help="demo: write the seeded DB here instead of a temp dir (must not exist)")
@@ -631,7 +798,7 @@ def main(argv=None) -> int:
         path = os.path.join(tmp.name, "demo.db")
     cfg = demo_config(path)
     conn = db.connect(path)
-    info = seed_demo(conn)
+    info = {"runs": 0, "usage_rows": 0} if a.empty else seed_demo(conn, polls=not a.no_polls)
     conn.close()
     print(f"demo DB: {path} ({info['runs']} polls, {info['usage_rows']} usage rows)", flush=True)
     try:
