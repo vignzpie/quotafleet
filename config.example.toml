@@ -44,8 +44,18 @@ remote = true
 
 [alerts]
 thresholds = [50, 75, 90, 100]
-notify = ["stdout"]                            # stdout | macos | ntfy:<topic> | webhook:<url>
+notify = ["stdout"]                            # stdout | macos | ntfy:<topic or url> | webhook:<url>
 forecast_warn_hours = 24
+
+# Optional tuning for forecasts, calibration and anomaly detection (defaults shown).
+# [analytics]
+# forecast_hours = 6            # pace is measured over this many recent hours
+# calibrate_min_rise = 3        # account-% rise per calibration stretch
+# calibrate_weeks = 8           # only use this many recent weeks to estimate the limit
+# stale_device_hours = 2        # a collected device not seen for longer is an anomaly
+# drain_spike_points = 10       # account % rise within 1 h, not explained by local usage
+# early_reset_points = 20       # account % drop before resets_at
+# anomaly_lookback_hours = 24
 
 # On a pushing device only:
 # [agent]

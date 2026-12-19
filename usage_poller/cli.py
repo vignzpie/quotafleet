@@ -16,8 +16,7 @@ def cmd_poll(a):
     cfg = _cfg(a)
     conn = db.connect(cfg.db)
     runs = poller.poll(cfg, conn, collect=not a.no_collect)
-    for m in analytics.check_alerts(conn, cfg, runs):
-        print("ALERT:", m)
+    analytics.check_alerts(conn, cfg, runs)   # notifiers (incl. "stdout") print/send the messages
     if a.json:
         print(json.dumps([r.to_dict() for r in runs], indent=1))
     else:
