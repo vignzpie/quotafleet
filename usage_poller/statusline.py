@@ -21,9 +21,14 @@ It never takes long: the SQLite timeout is short, a wall-clock guard cuts everyt
   record          = true        store rate_limits from stdin
   min_interval_s  = 60          at most one stored reading per this many seconds
   budget_ms       = 300
+  device          = <[agent] device, else the [[devices]] entry whose id or name is this hostname>
 
 The format is split on " · "; a segment whose placeholders have no value is left out.
-Placeholders: week, other, local, five_hour, forecast, resets_in, model, session_cost.
+Placeholders: week, other, local, five_hour, forecast, resets_in, model, session_cost,
+  device    this machine's $ this week (needs a device, see above), e.g. "$12.34"
+  headroom  time until 100% at the forecast pace, e.g. "14h 05m" (left out if not before the reset)
+local/other come from analytics.snapshot() (live usage_daily totals for the current week), with the
+fresher stdin week % when present; other is never shown below 0.
 """
 from __future__ import annotations
 
@@ -32,6 +37,7 @@ import json
 import re
 import signal
 import sqlite3
+import socket
 import string
 import sys
 import time
@@ -40,10 +46,11 @@ UTC = dt.timezone.utc
 DEFAULT_FORMAT = "{week}% wk · other {other}% · {forecast} · 5h {five_hour}%"
 SEP = " · "
 DEFAULTS = {"format": DEFAULT_FORMAT, "color": True, "account": None, "record": True,
-            "min_interval_s": 60.0, "budget_ms": 300}
+            "min_interval_s": 60.0, "budget_ms": 300, "device": None}
 SQLITE_TIMEOUT_S = 0.15
 RED, YELLOW, RESET = "\033[31m", "\033[33m", "\033[0m"
-PLACEHOLDERS = ("week", "other", "local", "five_hour", "forecast", "resets_in", "model", "session_cost")
+PLACEHOLDERS = ("week", "other", "local", "five_hour", "forecast", "resets_in", "model", "session_cost",
+                "device", "headroom")
 
 # rate_limits key -> window name stored in account_windows (same names the oauth source uses)
 WINDOW_KEYS = {"seven_day": "week", "7d": "week", "week": "week", "weekly": "week", "current_week": "week",
@@ -213,24 +220,10 @@ def _latest_windows(conn, account: str) -> dict:
 
 
 def recent_forecast(conn, cfg, account: str, days: float = 8) -> dict:
-    """analytics.forecast over only the last `days` of poll runs (copied into an in-memory DB).
-    The forecast only looks at the current week, and reading a year of runs would blow the budget."""
-    from . import analytics, db
-    latest = conn.execute("SELECT max(ts) FROM poll_runs WHERE account=?", (account,)).fetchone()[0]
-    if not latest:
-        return {}
-    since = (_parse(latest) - dt.timedelta(days=days)).isoformat(timespec="seconds")
-    cur = conn.execute("SELECT * FROM poll_runs WHERE account=? AND ts >= ? ORDER BY ts", (account, since))
-    cols = [d[0] for d in cur.description]
-    mem = sqlite3.connect(":memory:")
-    mem.row_factory = sqlite3.Row
-    try:
-        db.migrate(mem)
-        mem.executemany(f"INSERT INTO poll_runs ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
-                        [tuple(r) for r in cur])
-        return analytics.forecast(mem, cfg, account)
-    finally:
-        mem.close()
+    """analytics.forecast (kept for callers of the old name). It only reads the current week's runs,
+    so it is fast on a long history; `days` is ignored."""
+    from . import analytics
+    return analytics.forecast(conn, cfg, account)
 
 
 def _forecast(conn, cfg, account: str, run_ts: str | None) -> dict:
@@ -269,13 +262,32 @@ def _current(w: dict | None, now: dt.datetime) -> dict | None:
     return None if r is not None and r <= now else w
 
 
+def this_device(cfg, opts: dict | None = None) -> str | None:
+    """Which device this machine is: [statusline] device, else [agent] device, else the configured
+    device whose id or name equals the short hostname (case-insensitive)."""
+    o = opts if opts is not None else options(cfg)
+    if o.get("device"):
+        return str(o["device"])
+    if getattr(cfg, "this_device", None):
+        return cfg.this_device
+    try:
+        host = socket.gethostname().split(".")[0].lower()
+    except OSError:
+        return None
+    for d in getattr(cfg, "devices", None) or []:
+        if host and host in (d.id.lower(), str(d.name).lower()):
+            return d.id
+    return None
+
+
 def fmt_duration(seconds: float) -> str:
     m = max(0, int(seconds // 60))
     d, h, mm = m // 1440, (m % 1440) // 60, m % 60
     return f"{d}d {h}h" if d else f"{h}h {mm:02d}m" if h else f"{mm}m"
 
 
-def gather(payload: dict, conn=None, cfg=None, account: str = "default", *, now: dt.datetime | None = None) -> dict:
+def gather(payload: dict, conn=None, cfg=None, account: str = "default", *, now: dt.datetime | None = None,
+           device: str | None = None) -> dict:
     """Placeholder values (None = unknown) plus a "_severity" per placeholder for coloring."""
     now = (now or dt.datetime.now(UTC)).astimezone(UTC)
     tz = cfg.tz if cfg is not None else UTC
@@ -285,27 +297,34 @@ def gather(payload: dict, conn=None, cfg=None, account: str = "default", *, now:
     five = _current(fresh.get("five_hour") or stored.get("five_hour"), now)
     week_pct = week["used_pct"] if week else None
 
-    latest = local_pct = other = None
+    local_pct = other = device_usd = None
     fc: dict = {}
-    if conn is not None:
+    if conn is not None and cfg is not None:
         from . import analytics, db
+        snap = analytics.snapshot(conn, cfg, account, now=now)
         latest = db.latest_poll_run(conn, account)
-        if latest:
-            same_week = (week is None or not latest.get("resets_at") or not week.get("resets_at")
-                         or analytics.same_reset(latest["resets_at"], week["resets_at"]))
-            if same_week:
-                local_pct = latest.get("local_pct")
-                if week_pct is not None and local_pct is not None:
-                    other = week_pct - local_pct     # fresher than the run's own other_pct
-                else:
-                    other = latest.get("other_pct")
-        fc = _forecast(conn, cfg, account, latest["ts"] if latest else None) if cfg is not None else {}
+        if week_pct is None and snap["account_pct"] is not None:
+            week_pct = snap["account_pct"]
+            week = {"used_pct": week_pct, "resets_at": snap["resets_at"]}
+        same_week = (not week or not week.get("resets_at")
+                     or analytics.same_reset(norm_time(week["resets_at"]), snap["resets_at"]))
+        # local is only meaningful once something local has been recorded for this week
+        polled = bool(latest and latest.get("resets_at") and analytics.same_reset(latest["resets_at"], snap["resets_at"]))
+        if same_week and (snap["by_device"] or polled):
+            local_pct = snap["local_pct"]
+            if week_pct is not None:
+                other = max(0.0, week_pct - local_pct)
+        if same_week and device:
+            device_usd = snap["by_device"].get(device, 0.0)
+        fc = _forecast(conn, cfg, account, latest["ts"] if latest else None)
 
-    forecast = None
+    forecast = headroom = None
     fc_pct = None
     if fc:
         if fc.get("hits_100_at"):
-            forecast = "100% " + _parse(fc["hits_100_at"]).astimezone(tz).strftime("%a %H:%M")
+            hit = _parse(fc["hits_100_at"])
+            forecast = "100% " + hit.astimezone(tz).strftime("%a %H:%M")
+            headroom = fmt_duration((hit - now).total_seconds())
             fc_pct = 100.0
         elif fc.get("projected_pct_at_reset") is not None:
             fc_pct = float(fc["projected_pct_at_reset"])
@@ -324,7 +343,9 @@ def gather(payload: dict, conn=None, cfg=None, account: str = "default", *, now:
         "week": pct(week_pct), "other": pct(other), "local": pct(local_pct),
         "five_hour": pct(five["used_pct"] if five else None), "forecast": forecast, "resets_in": resets_in,
         "model": str(model) if model else None, "session_cost": None if cost is None else f"${cost:,.2f}",
-        "_severity": {"week": week_pct, "five_hour": five["used_pct"] if five else None, "forecast": fc_pct},
+        "device": None if device_usd is None else f"${device_usd:,.2f}", "headroom": headroom,
+        "_severity": {"week": week_pct, "five_hour": five["used_pct"] if five else None, "forecast": fc_pct,
+                      "headroom": fc_pct},
     }
 
 
@@ -396,7 +417,9 @@ def run(config_path: str | None = None, stdin=None, stdout=None, *, now: dt.date
                     record(conn, account, parse_rate_limits(payload), min_interval_s=float(opts["min_interval_s"]))
                 except sqlite3.Error:
                     pass      # locked or read-only: still print
-            line = render(gather(payload, conn, cfg, account, now=now), str(opts["format"]), bool(opts["color"]))
+            dev = this_device(cfg, opts) if "{device}" in str(opts["format"]) else None
+            line = render(gather(payload, conn, cfg, account, now=now, device=dev), str(opts["format"]),
+                          bool(opts["color"]))
         finally:
             conn.close()
     except BaseException as e:  # noqa: BLE001 — a status line must never fail

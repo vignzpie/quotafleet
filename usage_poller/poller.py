@@ -108,7 +108,9 @@ def _poll_locked(cfg: Config, conn, collect: bool) -> list[PollRun]:
         wins = []
         try:
             wins = account.fetch(acc, cfg)
-            db.insert_account_windows(conn, wins)
+            # A source that replays stored readings (statusline) returns the same ts until a newer
+            # reading arrives: store each reading once.
+            db.insert_new_account_windows(conn, wins)
         except Exception as e:
             errors.append(f"account {acc.id}: {e}")
         week = next((w for w in wins if w.window == "week"), None)

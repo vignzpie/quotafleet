@@ -1,6 +1,10 @@
 """Forecasts, limit calibration, anomaly detection, alerts, headroom and weekly history, computed
 from poll_runs (plus usage_daily for weeks before polling started).
 
+snapshot() is the one source of "right now" numbers: the newest account % (with its age), live
+local $ from usage_daily for the current week, and other devices + web recomputed from those two.
+status(), report_text() and the statusline all read it, so a headline and its parts always agree.
+
 Every public function takes an optional keyword `now` (aware datetime) so tests can pin the clock.
 Tunables live in an optional [analytics] table of the config (see config.example.toml):
   forecast_hours        6     pace is measured over this many recent hours
@@ -14,6 +18,7 @@ Tunables live in an optional [analytics] table of the config (see config.example
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import statistics
 
 from . import alerts as alerts_mod
@@ -25,6 +30,13 @@ DEFAULTS = {"forecast_hours": 6.0, "calibrate_min_rise": 3.0, "calibrate_weeks":
 DEVICE_STALE_MIN = 30          # status(): device "stale" flag
 SAME_RESET_TOLERANCE = 3600    # resets_at values within this many seconds are the same week
 MIN_CALIBRATION_N = 5          # store the estimate when at least this many stretches
+FORECAST_FULL_STEPS = 4        # this many step changes in the window make the recent slope fully trusted
+HIGH_CONFIDENCE_N = 10         # "high" confidence needs at least this many stretches
+WEEK_END_SLACK = dt.timedelta(hours=3)     # a week "finished" if its last poll is this close to the reset
+WEEK_START_SLACK = dt.timedelta(hours=6)   # polls from this close to the week start cover the whole week
+WEEK_MIN_PCT = 5.0             # whole-week stretches need at least this much account % gain
+LIMIT_SANITY_FACTOR = 3.0      # estimates above this x default_limit_usd are flagged, not stored
+LIMIT_CHANGE_RATIO = 0.30      # limit_changed: consecutive weekly estimates differ by more than this
 
 
 # ---------- helpers ----------
@@ -42,6 +54,7 @@ def _iso(t: dt.datetime | None) -> str | None:
     return t.astimezone(UTC).isoformat(timespec="seconds") if t else None
 
 
+@functools.lru_cache(maxsize=8192)
 def parse(ts: str | None) -> dt.datetime | None:
     if not ts:
         return None
@@ -52,6 +65,8 @@ def parse(ts: str | None) -> dt.datetime | None:
 def same_reset(a: str | None, b: str | None) -> bool:
     if not a or not b:
         return False
+    if a == b:
+        return True
     return abs((parse(a) - parse(b)).total_seconds()) <= SAME_RESET_TOLERANCE
 
 
@@ -59,18 +74,19 @@ def _as_dict(r) -> dict:
     return r if isinstance(r, dict) else r.to_dict()
 
 
-def _pct_runs(conn, account, since=None):
-    return [r for r in db.poll_runs(conn, since=since, account=account) if r["account_pct"] is not None]
+def _pct_runs(conn, account, since=None, light=False):
+    return db.pct_runs(conn, account, since=since, light=light)
 
 
 def current_week_runs(conn, account="default") -> list[dict]:
-    """Poll runs (with an account %) of the week the latest such run belongs to, oldest first."""
-    runs = _pct_runs(conn, account)
-    if not runs:
+    """Poll runs (with an account %) of the week the latest such run belongs to, oldest first.
+    Only reads from a day before that week's start, so it stays fast on a long history."""
+    last = db.latest_pct_run(conn, account)
+    if last is None:
         return []
-    last = runs[-1]
     if not last["resets_at"]:
         return [last]
+    runs = _pct_runs(conn, account, since=_iso(parse(last["resets_at"]) - dt.timedelta(days=8)), light=True)
     out = []
     for r in reversed(runs):
         if not same_reset(r["resets_at"], last["resets_at"]):
@@ -97,14 +113,31 @@ def theil_sen(points: list[tuple[float, float]]) -> float:
 
 # ---------- forecast ----------
 
+def _step_points(window: list[dict], t0: dt.datetime) -> list[tuple[float, float]]:
+    """(hours since t0, new value) at every step change, placed midway between the last poll at the
+    old value and the first poll at the new one: the best estimate of when the true value crossed."""
+    out = []
+    for a, b in zip(window, window[1:]):
+        if b["account_pct"] != a["account_pct"]:
+            ta, tb = parse(a["ts"]), parse(b["ts"])
+            out.append((((ta - t0) + (tb - ta) / 2).total_seconds() / 3600, float(b["account_pct"])))
+    return out
+
+
 def forecast(conn, cfg, account: str = "default", *, now: dt.datetime | None = None) -> dict:
     """When will the account hit 100% at the current pace? Returns {} if not enough data.
 
-    The account % only moves in whole points, so raw consecutive slopes are mostly 0 with an
-    occasional spike. We keep just the polls where a new value first appeared (the moments the
-    real value crossed a step) plus the window's first and last polls, fit a Theil-Sen slope, then
-    clamp it to what the observed change allows given +-1 point of rounding at each end.
-    Without at least an hour of data in the window, we use the week-to-date average instead.
+    Recent slope: the account % only moves in whole points, so we fit a Theil-Sen slope through the
+    step changes of the last `forecast_hours` (each placed at the midpoint between the polls around
+    it), then clamp it to what the observed change allows given +-1 point of rounding at each end.
+    With fewer than 2 steps the slope is just change / span.
+    Week average: current % / hours since the week started.
+    pace = w * recent + (1 - w) * week average, where w measures how much recent data there is:
+    max(hours of recent data / forecast_hours, step changes seen / FORECAST_FULL_STEPS), capped at 1.
+    method is "window" (w = 1), "blend" or "week_average" (no usable recent data: < 1 h).
+    Band: pace_low/pace_high span the rounding bounds of both slopes and the week average, so
+    projected_low/high read as "if you slow back down to your weekly average" / "if the recent
+    pace keeps up (at the top of its rounding range)".
     """
     now = _now(now)
     runs = current_week_runs(conn, account)
@@ -114,36 +147,47 @@ def forecast(conn, cfg, account: str = "default", *, now: dt.datetime | None = N
     t_last, pct = parse(last["ts"]), float(last["account_pct"])
     resets = parse(last["resets_at"])
     hours = _opt(cfg, "forecast_hours")
+    avg = avg_lo = avg_hi = None
+    week_h = (t_last - (resets - dt.timedelta(days=7))).total_seconds() / 3600 if resets else 0.0
+    if week_h >= 0.5:
+        avg, avg_lo, avg_hi = max(0.0, pct) / week_h, max(0.0, pct - 1) / week_h, (max(0.0, pct) + 1) / week_h
     window = [r for r in runs if parse(r["ts"]) >= t_last - dt.timedelta(hours=hours)]
-    span_h = (t_last - parse(window[0]["ts"])).total_seconds() / 3600
-    pace = method = None
-    basis = 0.0
+    t0 = parse(window[0]["ts"])
+    span_h = (t_last - t0).total_seconds() / 3600
+    recent, n_steps = None, 0
     if len(window) >= 2 and span_h >= 1:
-        pts, prev = [], None
-        for r in window:
-            if r["account_pct"] != prev:
-                pts.append(r)
-                prev = r["account_pct"]
-        if pts[-1] is not window[-1]:
-            pts.append(window[-1])
-        t0 = parse(window[0]["ts"])
-        xy = [((parse(r["ts"]) - t0).total_seconds() / 3600, float(r["account_pct"])) for r in pts]
         delta = pct - float(window[0]["account_pct"])
         lo, hi = max(0.0, delta - 1) / span_h, max(0.0, delta + 1) / span_h
-        pace = min(max(theil_sen(xy), lo), hi)
-        method, basis = "window", span_h
-    elif resets:
-        week_h = (t_last - (resets - dt.timedelta(days=7))).total_seconds() / 3600
-        if week_h >= 0.5:
-            pace, method, basis = max(0.0, pct) / week_h, "week_average", week_h
-    if pace is None:
+        steps = _step_points(window, t0)
+        n_steps = len(steps)
+        raw = theil_sen(steps) if len(steps) >= 2 else delta / span_h
+        recent = min(max(raw, lo), hi)
+    if recent is None and avg is None:
         return {}
+    if recent is None:
+        w, pace, method, basis = 0.0, avg, "week_average", week_h
+        p_lo, p_hi = avg_lo, avg_hi
+    else:
+        w = min(1.0, max(span_h / hours, n_steps / FORECAST_FULL_STEPS)) if avg is not None else 1.0
+        b_avg, b_lo, b_hi = (avg, avg_lo, avg_hi) if avg is not None else (recent, lo, hi)
+        pace = w * recent + (1 - w) * b_avg
+        method, basis = ("window" if w >= 1 else "blend"), span_h
+        p_lo = min(pace, w * lo + (1 - w) * b_lo, b_avg)
+        p_hi = max(pace, w * hi + (1 - w) * b_hi, b_avg)
+    p_lo = max(0.0, p_lo)
     out = {"pace_pct_per_hour": round(pace, 3), "basis_hours": round(basis, 2), "method": method,
            "current_pct": pct, "as_of": last["ts"], "resets_at": last["resets_at"],
-           "projected_pct_at_reset": pct, "hits_100_at": None, "hours_to_100": None}
+           "projected_pct_at_reset": pct, "hits_100_at": None, "hours_to_100": None,
+           "projected_low": pct, "projected_high": pct,
+           "pace_low_pct_per_hour": round(p_lo, 3), "pace_high_pct_per_hour": round(p_hi, 3),
+           "recent_pace_pct_per_hour": None if recent is None else round(recent, 3),
+           "week_avg_pace_pct_per_hour": None if avg is None else round(avg, 3),
+           "recent_weight": round(w, 2)}
     to_reset_h = max(0.0, (resets - t_last).total_seconds() / 3600) if resets else None
     if to_reset_h is not None:
         out["projected_pct_at_reset"] = round(pct + pace * to_reset_h, 1)
+        out["projected_low"] = round(pct + p_lo * to_reset_h, 1)
+        out["projected_high"] = round(pct + p_hi * to_reset_h, 1)
     if pct >= 100:
         hit = t_last
     elif pace > 0:
@@ -180,46 +224,163 @@ def calibration_stretches(runs: list[dict], min_rise: float = 3.0) -> list[dict]
     return out
 
 
+def _week_groups(runs: list[dict]) -> list[list[dict]]:
+    """Consecutive runs with the same resets_at, oldest group first."""
+    groups: list[list[dict]] = []
+    for r in runs:
+        if not r["resets_at"]:
+            continue
+        if groups and same_reset(groups[-1][-1]["resets_at"], r["resets_at"]):
+            groups[-1].append(r)
+        else:
+            groups.append([r])
+    return groups
+
+
+def week_stretch(conn, cfg, group: list[dict], now: dt.datetime, min_rise: float = 3.0) -> dict | None:
+    """One calibration stretch for a whole finished week: the week's local $ vs its account % gain.
+
+    Finished = the week's reset has passed and the last poll is within WEEK_END_SLACK of it (so the
+    final % is known; an early reset ends the group sooner and is skipped). If polling covered the
+    week from its start, the week's usage_daily total is compared with the final %; the stretch is
+    then also a hard lower bound on the limit (lower_bound_usd): known devices alone used that much
+    $ for at most final% of the limit. Otherwise first->last poll deltas are used."""
+    first, last = group[0], group[-1]
+    resets = parse(last["resets_at"])
+    if resets > now or parse(last["ts"]) < resets - WEEK_END_SLACK:
+        return None
+    start = resets - dt.timedelta(days=7)
+    full = parse(first["ts"]) - start <= WEEK_START_SLACK
+    if full:
+        d_usd = db.usage_total_since(conn, start.astimezone(cfg.tz).date().isoformat(),
+                                     until_date=resets.astimezone(cfg.tz).date().isoformat()) or last["local_usd"]
+        d_pct = float(last["account_pct"])
+    else:
+        d_usd = last["local_usd"] - first["local_usd"]
+        d_pct = float(last["account_pct"]) - float(first["account_pct"])
+    if d_pct < max(min_rise, WEEK_MIN_PCT) or d_usd <= 0:
+        return None
+    implied = round(d_usd / (d_pct / 100), 2)
+    return {"from": first["ts"], "to": last["ts"], "d_pct": d_pct, "d_usd": round(d_usd, 2),
+            "implied_limit_usd": implied, "kind": "week", "resets_at": last["resets_at"],
+            "lower_bound_usd": implied if full else None}
+
+
+def _confidence(n: int, p90: float, med: float) -> str:
+    """high needs >= HIGH_CONFIDENCE_N stretches that agree (p90 within 1.5x the median)."""
+    if n >= HIGH_CONFIDENCE_N and p90 <= 1.5 * med:
+        return "high"
+    if n >= MIN_CALIBRATION_N and p90 <= 2 * med:
+        return "medium"
+    return "low"
+
+
+def weekly_estimates(conn, cfg, runs: list[dict], now: dt.datetime, min_rise: float = 3.0) -> list[dict]:
+    """Per-week limit estimates (p90 of that week's stretches, plus its whole-week stretch), oldest first.
+    confident_at: ts of the stretch that brought the week to HIGH_CONFIDENCE_N (None before)."""
+    out = []
+    for g in _week_groups(runs):
+        st = calibration_stretches(g, min_rise)
+        ws = week_stretch(conn, cfg, g, now, min_rise)
+        if ws:
+            st.append(ws)
+        if not st:
+            continue
+        est = [x["implied_limit_usd"] for x in st]
+        p90, med = percentile(est, 90), statistics.median(est)
+        tos = sorted(x["to"] for x in st)
+        out.append({"week_start": g[-1]["week_start"], "resets_at": g[-1]["resets_at"], "n": len(st),
+                    "estimate_usd": round(p90, 2), "median_usd": round(med, 2),
+                    "confidence": _confidence(len(st), p90, med),
+                    "confident_at": tos[HIGH_CONFIDENCE_N - 1] if len(tos) >= HIGH_CONFIDENCE_N else None})
+    return out
+
+
 def calibrate(conn, cfg, account: str = "default", *, now: dt.datetime | None = None, store: bool = True) -> dict:
     """Estimate the weekly $ limit from poll history. Returns {} if not enough data.
 
-    Other devices also move the account %, so each implied limit is a lower bound on the truth:
-    the estimate is the 90th percentile, not the median. With >= 5 stretches (and store=True)
-    it is saved as setting "calibrated_limit_usd", which the poller uses when limit_usd = "auto".
+    Good stretches: every rise of >= calibrate_min_rise points within a week (calibration_stretches)
+    plus one per finished week (week_stretch). Other devices also move the account %, so each
+    implied limit is a lower bound on the truth: the estimate is the 90th percentile, not the median.
+
+    Guards (listed in "flags"):
+      raised_to_lower_bound  the p90 was below the largest whole-week local $ / (final% / 100),
+                             which is physically impossible, so the estimate is raised to it
+      above_3x_default       the estimate is > 3x [hub] default_limit_usd: implausible, never stored
+    With >= 5 stretches, no above_3x_default flag (and store=True) it is saved as setting
+    "calibrated_limit_usd", which the poller uses when limit_usd = "auto".
     """
     now = _now(now)
+    min_rise = _opt(cfg, "calibrate_min_rise")
     since = _iso(now - dt.timedelta(weeks=_opt(cfg, "calibrate_weeks") + 1))
-    runs = [r for r in _pct_runs(conn, account, since=since) if r["resets_at"]]
-    est = [s["implied_limit_usd"] for s in calibration_stretches(runs, _opt(cfg, "calibrate_min_rise"))]
+    runs = [r for r in _pct_runs(conn, account, since=since, light=True) if r["resets_at"]]
+    stretches = calibration_stretches(runs, min_rise)
+    weekly = [w for w in (week_stretch(conn, cfg, g, now, min_rise) for g in _week_groups(runs)) if w]
+    est = [s["implied_limit_usd"] for s in stretches + weekly]
     if not est:
         return {}
     n = len(est)
     p90, med = percentile(est, 90), statistics.median(est)
-    confidence = "high" if n >= 15 else "medium" if n >= MIN_CALIBRATION_N else "low"
-    if confidence != "low" and p90 > 2 * med:   # wide spread: other devices were busy, trust it less
-        confidence = {"high": "medium", "medium": "low"}[confidence]
+    confidence = _confidence(n, p90, med)
+    bounds = [w["lower_bound_usd"] for w in weekly if w["lower_bound_usd"]]
+    floor = max(bounds) if bounds else None
+    estimate, flags = p90, []
+    if floor is not None and estimate < floor:
+        estimate = floor
+        flags.append("raised_to_lower_bound")
+    if estimate > LIMIT_SANITY_FACTOR * cfg.default_limit_usd:
+        flags.append("above_3x_default")
+        confidence = "low"
     stored = False
-    if store and n >= MIN_CALIBRATION_N:
-        db.set_setting(conn, "calibrated_limit_usd", round(p90, 2))
+    if store and n >= MIN_CALIBRATION_N and "above_3x_default" not in flags:
+        db.set_setting(conn, "calibrated_limit_usd", round(estimate, 2))
         stored = True
-    return {"estimate_usd": round(p90, 2), "median_usd": round(med, 2), "min_usd": round(min(est), 2),
-            "max_usd": round(max(est), 2), "n": n, "confidence": confidence, "stored": stored,
-            "method": f"p90 of implied limits over stretches with >= {_opt(cfg, 'calibrate_min_rise'):g} pt rise"}
+    return {"estimate_usd": round(estimate, 2), "p90_usd": round(p90, 2), "median_usd": round(med, 2),
+            "min_usd": round(min(est), 2), "max_usd": round(max(est), 2), "n": n,
+            "n_stretches": len(stretches), "n_weeks": len(weekly),
+            "lower_bound_usd": None if floor is None else round(floor, 2), "flags": flags,
+            "confidence": confidence, "stored": stored,
+            "weekly": weekly_estimates(conn, cfg, runs, now, min_rise)[-4:],
+            "method": f"p90 of implied limits over stretches with >= {min_rise:g} pt rise and finished weeks"}
 
 
 # ---------- anomalies ----------
 
+def limit_changes(conn, cfg, account: str = "default", *, now: dt.datetime | None = None) -> list[dict]:
+    """limit_changed anomalies: two consecutive weeks whose limit estimates both have high confidence
+    and differ by more than LIMIT_CHANGE_RATIO. ts = when the newer week's estimate became confident."""
+    now = _now(now)
+    runs = [r for r in _pct_runs(conn, account, since=_iso(now - dt.timedelta(days=15)), light=True)
+            if r["resets_at"]]
+    ws = weekly_estimates(conn, cfg, runs, now, _opt(cfg, "calibrate_min_rise"))
+    out = []
+    for a, b in zip(ws, ws[1:]):
+        if a["confidence"] != "high" or b["confidence"] != "high" or not b["confident_at"]:
+            continue
+        ratio = b["estimate_usd"] / a["estimate_usd"]
+        if abs(ratio - 1) > LIMIT_CHANGE_RATIO:
+            word = "lower" if ratio < 1 else "higher"
+            out.append({"kind": "limit_changed", "ts": b["confident_at"], "previous_usd": a["estimate_usd"],
+                        "estimate_usd": b["estimate_usd"], "ratio": round(ratio, 3),
+                        "message": f"Your weekly limit looks ~{abs(ratio - 1) * 100:.0f}% {word} than last week "
+                                   f"(~${b['estimate_usd']:,.0f} vs ~${a['estimate_usd']:,.0f})"})
+    return out
+
+
 def detect_anomalies(conn, cfg, account: str = "default", *, now: dt.datetime | None = None,
                      since: dt.datetime | None = None) -> list[dict]:
-    """early_reset, drain_spike and stale_device anomalies with ts >= since (default: lookback hours)."""
+    """early_reset, drain_spike, limit_changed and stale_device anomalies with ts >= since
+    (default: lookback hours)."""
     now = _now(now)
     since = since or now - dt.timedelta(hours=_opt(cfg, "anomaly_lookback_hours"))
-    runs = _pct_runs(conn, account, since=_iso(since - dt.timedelta(hours=2)))
+    runs = _pct_runs(conn, account, since=_iso(since - dt.timedelta(hours=2)), light=True)
+    ts = [parse(r["ts"]) for r in runs]
     out = []
     drop_pts, spike_pts = _opt(cfg, "early_reset_points"), _opt(cfg, "drain_spike_points")
     last_spike = None
+    j = 0   # oldest run within the last hour of runs[i]
     for i, b in enumerate(runs):
-        tb = parse(b["ts"])
+        tb = ts[i]
         if i:
             a = runs[i - 1]
             ra = parse(a["resets_at"])
@@ -234,11 +395,9 @@ def detect_anomalies(conn, cfg, account: str = "default", *, now: dt.datetime | 
                     out.append({"kind": "early_reset", "ts": b["ts"],
                                 "message": f"Weekly limit reset early ({why}), before the expected {a['resets_at']}"})
         # drain spike: compare with the oldest poll of the same week within the last hour
-        base = None
-        for a in runs[max(0, i - 500):i]:
-            if tb - parse(a["ts"]) <= dt.timedelta(hours=1) and same_reset(a["resets_at"], b["resets_at"]):
-                base = a
-                break
+        while tb - ts[j] > dt.timedelta(hours=1):
+            j += 1
+        base = next((a for a in runs[j:i] if same_reset(a["resets_at"], b["resets_at"])), None)
         if base is not None:
             dp = b["account_pct"] - base["account_pct"]
             if dp >= spike_pts and (last_spike is None or tb - last_spike > dt.timedelta(hours=1)):
@@ -250,6 +409,7 @@ def detect_anomalies(conn, cfg, account: str = "default", *, now: dt.datetime | 
                                 "message": f"Account rose {dp:.0f} pts in {mins:.0f} min (~${implied:,.0f}) but local "
                                            f"usage only rose ${dl:,.2f}: another device or the web is draining the limit"})
                     last_spike = tb
+    out += limit_changes(conn, cfg, account, now=now)
     out = [x for x in out if parse(x["ts"]) >= since]
     stale_h = _opt(cfg, "stale_device_hours")
     for d in db.devices(conn):
@@ -268,7 +428,7 @@ def _week_key(run: dict) -> str:
     return r.strftime("%Y-%m-%dT%H") if r else "noweek"
 
 
-COOLDOWN_KINDS = {"forecast", "early_reset", "drain_spike", "stale_device"}
+COOLDOWN_KINDS = {"forecast", "early_reset", "drain_spike", "stale_device", "limit_changed"}
 HELD_SETTING = "alerts_held"
 
 
@@ -323,7 +483,7 @@ def _reset_summary(conn, run: dict) -> tuple[str, str] | None:
     if prev is None or same_reset(prev["resets_at"], resets) or parse(prev["resets_at"]) > parse(run["ts"]):
         return None   # same week, or the previous week hasn't ended (early reset: anomaly alert covers it)
     known = f"{prev['local_pct']:.0f}%"
-    other = "?" if prev["other_pct"] is None else f"{prev['other_pct']:.0f}%"
+    other = "?" if prev["other_pct"] is None else f"{max(0.0, prev['other_pct']):.0f}%"
     return (f"reset_summary:{_week_key(dict(prev))}",
             f"[{acc}] Last week: {prev['account_pct']:.0f}% (known {known}, other {other})")
 
@@ -422,12 +582,7 @@ def recent_alerts(conn, account: str = "default", limit: int = 20) -> list[dict]
 # ---------- status / weeks / report ----------
 
 def latest_windows(conn, account: str = "default") -> dict:
-    rows = conn.execute(
-        """SELECT w.window, w.used_pct, w.resets_at, w.ts FROM account_windows w
-           JOIN (SELECT window, max(ts) mts FROM account_windows WHERE account=? GROUP BY window) m
-             ON w.window = m.window AND w.ts = m.mts
-           WHERE w.account=? ORDER BY w.window, w.id""", (account, account)).fetchall()
-    return {r["window"]: {"used_pct": r["used_pct"], "resets_at": r["resets_at"], "ts": r["ts"]} for r in rows}
+    return db.latest_windows(conn, account)
 
 
 def limit_info(conn, cfg) -> tuple[float, str]:
@@ -437,14 +592,109 @@ def limit_info(conn, cfg) -> tuple[float, str]:
     return (float(est), "calibrated") if est else (float(cfg.default_limit_usd), "default")
 
 
-def device_rows(conn, cfg, latest: dict | None, now: dt.datetime) -> list[dict]:
-    week_usd: dict[str, float] = {}
-    if latest:
-        week_usd = dict(latest["by_device"])
-        if latest.get("week_start"):
-            since = parse(latest["week_start"]).astimezone(cfg.tz).date().isoformat()
-            for k, v in db.usage_by_device_since(conn, since).items():
-                week_usd[k] = round(v, 2)
+def _account_reading(conn, account: str) -> dict | None:
+    """Newest weekly account reading {used_pct, resets_at, ts, source}, from account_windows ("window")
+    or poll_runs ("poll"), whichever is newer (a window wins a tie)."""
+    cands = []
+    w = db.latest_windows(conn, account).get("week")
+    if w:
+        cands.append({**w, "source": "window"})
+    r = db.latest_pct_run(conn, account)
+    if r:
+        cands.append({"used_pct": r["account_pct"], "resets_at": r["resets_at"], "ts": r["ts"], "source": "poll"})
+    return max(cands, key=lambda x: parse(x["ts"])) if cands else None
+
+
+def current_week(conn, cfg, account: str = "default", *, now: dt.datetime | None = None,
+                 reading: dict | None = None) -> tuple[dt.datetime, dt.datetime, str]:
+    """(week_start, resets_at, basis) of the weekly cycle `now` is in.
+
+    basis "account": the newest account reading's resets_at is still ahead; "inferred": the latest
+    known resets_at, rolled forward in 7-day steps; else week_bounds_fn's [hub].week_reset /
+    ISO week ("configured")."""
+    now = _now(now)
+    if reading is None:
+        reading = _account_reading(conn, account)
+    resets = parse(reading["resets_at"]) if reading else None
+    if resets is not None and resets > now:
+        return resets - dt.timedelta(days=7), resets, "account"
+    anchor = latest_known_reset(conn, account) or resets
+    if anchor is not None:
+        while anchor <= now:
+            anchor += dt.timedelta(days=7)
+        while anchor - dt.timedelta(days=7) > now:
+            anchor -= dt.timedelta(days=7)
+        return anchor - dt.timedelta(days=7), anchor, "inferred"
+    start, end = week_bounds_fn(conn, cfg, account)(now.astimezone(cfg.tz).date())
+    while end <= now:
+        start, end = end, end + dt.timedelta(days=7)
+    return start, end, "configured"
+
+
+def age_label(minutes: float | None) -> str:
+    """13 -> "13 min ago", 150 -> "2.5 h ago", 4000 -> "2.8 d ago"."""
+    if minutes is None:
+        return "?"
+    if minutes < 1:
+        return "just now"
+    if minutes < 90:
+        return f"{minutes:.0f} min ago"
+    if minutes < 48 * 60:
+        return f"{minutes / 60:.1f} h ago"
+    return f"{minutes / 1440:.1f} d ago"
+
+
+def snapshot(conn, cfg, account: str = "default", *, now: dt.datetime | None = None) -> dict:
+    """One consistent set of "right now" numbers for status/report/statusline/MCP.
+
+    account_pct     newest account % (account window or poll, whichever is newer) of the current week;
+                    None if the newest reading belongs to an earlier week (then last_known_pct is set)
+    account_pct_ts / account_pct_age_minutes / account_pct_age   when that reading was taken
+    local_usd       live sum of usage_daily since the week start's local date (same rule as the poller)
+    by_device       the same sum per device; sum(by_device.values()) == local_usd exactly
+    local_pct       100 * local_usd / limit_usd
+    other_pct_raw   account_pct - local_pct (can dip below 0 from rounding or logs arriving late)
+    other_pct       max(0, other_pct_raw), for display; other_usd is other_pct of the limit
+    """
+    now = _now(now)
+    reading = _account_reading(conn, account)
+    start, resets, basis = current_week(conn, cfg, account, now=now, reading=reading)
+    start_date = start.astimezone(cfg.tz).date().isoformat()
+    by_device = {k: round(v, 2) for k, v in sorted(db.usage_by_device_since(conn, start_date).items()) if v}
+    local = round(sum(by_device.values()), 2)
+    limit, source = limit_info(conn, cfg)
+    local_pct = round(100 * local / limit, 1) if limit else 0.0
+    pct = pct_ts = age = last_known = None
+    if reading:
+        r_resets = parse(reading["resets_at"])
+        in_week = (same_reset(reading["resets_at"], _iso(resets)) if r_resets
+                   else parse(reading["ts"]) >= start)
+        age = round(max(0.0, (now - parse(reading["ts"])).total_seconds() / 60), 1)
+        pct_ts = reading["ts"]
+        if in_week:
+            pct = float(reading["used_pct"])
+        else:
+            last_known = float(reading["used_pct"])
+    other_raw = None if pct is None else round(pct - local_pct, 1)
+    other = None if other_raw is None else max(0.0, other_raw)
+    return {"account": account, "now": _iso(now), "week_start": _iso(start), "resets_at": _iso(resets),
+            "week_basis": basis, "start_date": start_date,
+            "account_pct": pct, "account_pct_ts": pct_ts, "account_pct_age_minutes": age,
+            "account_pct_age": age_label(age) if pct_ts else None,
+            "account_pct_source": reading["source"] if reading else None, "last_known_pct": last_known,
+            "local_usd": local, "local_pct": local_pct, "by_device": by_device,
+            "limit_usd": limit, "limit_source": source,
+            "other_pct": other, "other_pct_raw": other_raw,
+            "other_usd": None if other is None else round(other / 100 * limit, 2),
+            "remaining_pct": None if pct is None else round(max(0.0, 100 - pct), 1)}
+
+
+def device_rows(conn, cfg, latest: dict | None, now: dt.datetime, snap: dict | None = None) -> list[dict]:
+    """Every known device with its $ this week. week_usd comes from the snapshot (live usage_daily),
+    so the rows add up to snapshot()["local_usd"]."""
+    if snap is None:
+        snap = snapshot(conn, cfg, (latest or {}).get("account") or "default", now=now)
+    week_usd: dict[str, float] = dict(snap["by_device"])
     out, seen = [], set()
     for d in db.devices(conn):
         ls = parse(d["last_seen"])
@@ -463,21 +713,25 @@ def device_rows(conn, cfg, latest: dict | None, now: dt.datetime) -> list[dict]:
 
 
 def status(conn, cfg, account: str = "default", *, now: dt.datetime | None = None) -> dict:
-    """Everything a dashboard or script needs about right now, as plain JSON-able data."""
+    """Everything a dashboard or script needs about right now, as plain JSON-able data.
+
+    "snapshot" holds the consistent current numbers (see snapshot()); "latest" is the raw newest
+    poll_runs row, kept for its ts/errors (its stored local/other figures can lag the snapshot)."""
     now = _now(now)
     latest = db.latest_poll_run(conn, account)
-    limit, source = limit_info(conn, cfg)
+    snap = snapshot(conn, cfg, account, now=now)
+    fc = forecast(conn, cfg, account, now=now)
     return {
-        "account": account, "now": _iso(now), "latest": latest,
-        "limit_usd": limit, "limit_source": source,
-        "forecast": forecast(conn, cfg, account, now=now),
+        "account": account, "now": _iso(now), "latest": latest, "snapshot": snap,
+        "limit_usd": snap["limit_usd"], "limit_source": snap["limit_source"],
+        "forecast": fc,
         "calibration": calibrate(conn, cfg, account, now=now, store=False),
         "windows": latest_windows(conn, account),
-        "devices": device_rows(conn, cfg, latest, now),
+        "devices": device_rows(conn, cfg, latest, now, snap),
         "anomalies": [{"kind": a["kind"], "ts": a["ts"], "message": a["message"]}
                       for a in detect_anomalies(conn, cfg, account, now=now)],
         "alerts": [{"ts": a["ts"], "message": a["message"]} for a in recent_alerts(conn, account, 20)],
-        "headroom": headroom(conn, cfg, now=now),
+        "headroom": headroom(conn, cfg, now=now, _forecasts={account: fc}),
     }
 
 
@@ -488,14 +742,10 @@ HEADROOM_FULL_PCT = 95.0     # `usage-poller headroom` exits non-zero when every
 
 def _account_now(conn, account: str) -> dict | None:
     """Latest known weekly window of an account: {used_pct, resets_at, ts} from account_windows or poll_runs."""
-    w = latest_windows(conn, account).get("week")
-    r = conn.execute("""SELECT ts, account_pct used_pct, resets_at FROM poll_runs
-                        WHERE account=? AND account_pct IS NOT NULL ORDER BY ts DESC LIMIT 1""", (account,)).fetchone()
-    cands = [x for x in (w, dict(r) if r else None) if x]
-    return max(cands, key=lambda x: parse(x["ts"])) if cands else None
+    return _account_reading(conn, account)
 
 
-def headroom(conn, cfg, *, now: dt.datetime | None = None) -> list[dict]:
+def headroom(conn, cfg, *, now: dt.datetime | None = None, _forecasts: dict | None = None) -> list[dict]:
     """Every configured account's capacity, most headroom first (unknown accounts last).
     A window whose resets_at has passed counts as reset: used_pct 0, next resets_at a week on."""
     now = _now(now)
@@ -511,7 +761,9 @@ def headroom(conn, cfg, *, now: dt.datetime | None = None) -> list[dict]:
                     resets += dt.timedelta(days=7)
                 row.update(used_pct=0.0, resets_at=_iso(resets))
             else:
-                fc = forecast(conn, cfg, acc.id, now=now)
+                fc = (_forecasts or {}).get(acc.id)
+                if fc is None:
+                    fc = forecast(conn, cfg, acc.id, now=now)
                 same = fc and fc.get("as_of") and parse(fc["as_of"]) >= parse(cur["ts"]) - dt.timedelta(minutes=1)
                 row.update(used_pct=float(cur["used_pct"]), resets_at=cur["resets_at"],
                            hours_to_100=fc.get("hours_to_100") if same else None,
@@ -579,14 +831,7 @@ def weeks(conn, cfg, account: str = "default", limit: int = 12) -> list[dict]:
     Weeks with polls are split on resets_at changes. Past weeks that only have usage_daily rows
     (before polling started, or filled in by `backfill`) are added as "local only": final/peak
     account % and other_pct None, local_usd from usage_daily, polls 0."""
-    groups: list[list[dict]] = []
-    for r in _pct_runs(conn, account):
-        if not r["resets_at"]:
-            continue
-        if groups and same_reset(groups[-1][-1]["resets_at"], r["resets_at"]):
-            groups[-1].append(r)
-        else:
-            groups.append([r])
+    groups = _week_groups(_pct_runs(conn, account))
     out = []
     covered: list[tuple[dt.date, dt.date]] = []
     for g in groups:
@@ -596,7 +841,9 @@ def weeks(conn, cfg, account: str = "default", limit: int = 12) -> list[dict]:
         covered.append((start.astimezone(cfg.tz).date(), end.astimezone(cfg.tz).date()))
         out.append({"week_start": last["week_start"], "resets_at": last["resets_at"],
                     "final_account_pct": last["account_pct"], "peak_account_pct": max(r["account_pct"] for r in g),
-                    "local_usd": last["local_usd"], "local_pct": last["local_pct"], "other_pct": last["other_pct"],
+                    "local_usd": last["local_usd"], "local_pct": last["local_pct"],
+                    "other_pct": None if last["other_pct"] is None else max(0.0, last["other_pct"]),
+                    "other_pct_raw": last["other_pct"],
                     "by_device": last["by_device"], "polls": len(g), "local_only": False})
     bounds = week_bounds_fn(conn, cfg, account)
     limit_usd, _ = limit_info(conn, cfg)
@@ -612,7 +859,8 @@ def weeks(conn, cfg, account: str = "default", limit: int = 12) -> list[dict]:
         usd = round(sum(w["by_device"].values()), 2)
         out.append({"week_start": w["week_start"], "resets_at": w["resets_at"], "final_account_pct": None,
                     "peak_account_pct": None, "local_usd": usd, "local_pct": round(100 * usd / limit_usd, 1),
-                    "other_pct": None, "by_device": {k: round(v, 2) for k, v in sorted(w["by_device"].items())},
+                    "other_pct": None, "other_pct_raw": None,
+                    "by_device": {k: round(v, 2) for k, v in sorted(w["by_device"].items())},
                     "polls": 0, "local_only": True})
     out.sort(key=lambda w: parse(w["resets_at"]), reverse=True)
     return out[:limit] if limit else out
@@ -624,41 +872,52 @@ def _fmt(ts: str | None, cfg) -> str:
 
 
 def report_text(conn, cfg, account: str = "default", *, now: dt.datetime | None = None) -> str:
-    """Human-readable summary for `usage-poller report`."""
+    """Human-readable summary for `usage-poller report`. Every number comes from one snapshot, so
+    the device lines add up to "Known devices" and "Other" = account % - known %."""
     now = _now(now)
     st = status(conn, cfg, account, now=now)
-    r = st["latest"]
-    if not r:
+    r, s = st["latest"], st["snapshot"]
+    if not r and s["account_pct_ts"] is None and not s["local_usd"]:
         return "No polls yet. Run: usage-poller poll"
-    L = [f"[{account}] as of {_fmt(r['ts'], cfg)}" + (f", resets {_fmt(r['resets_at'], cfg)}" if r["resets_at"] else "")]
-    acc = "?" if r["account_pct"] is None else f"{r['account_pct']:.0f}%"
-    if r["account_pct"] is None:
-        known = current_week_runs(conn, account)
-        if known:
-            acc += f" (last known {known[-1]['account_pct']:.0f}% at {_fmt(known[-1]['ts'], cfg)})"
+    L = [f"[{account}] as of {_fmt(s['now'], cfg)}, resets {_fmt(s['resets_at'], cfg)}"]
+    if s["account_pct"] is not None:
+        acc = f"{s['account_pct']:.0f}% as of {s['account_pct_age']}"
+    elif s["last_known_pct"] is not None:
+        acc = f"? (last known {s['last_known_pct']:.0f}% at {_fmt(s['account_pct_ts'], cfg)}, before the reset)"
+    else:
+        acc = "?"
     L.append(f"  Account (all devices + web): {acc}")
-    L.append(f"  Known devices:               {r['local_pct']:.1f}%  (${r['local_usd']:,.2f} of ${r['limit_usd']:,.0f})")
+    L.append(f"  Known devices:               {s['local_pct']:.1f}%  (${s['local_usd']:,.2f} of ${s['limit_usd']:,.0f})")
     for d in sorted(st["devices"], key=lambda d: -d["week_usd"]):
         if d["week_usd"]:
             L.append(f"    {d['name']:<26} ${d['week_usd']:,.2f}" + ("  (stale)" if d["stale"] else ""))
-    if r["other_pct"] is not None:
-        L.append(f"  Other devices + web:         {r['other_pct']:.1f}%  (~${r['other_pct'] / 100 * r['limit_usd']:,.0f})")
+    if s["other_pct"] is not None:
+        line = f"  Other devices + web:         {s['other_pct']:.1f}%  (~${s['other_usd']:,.0f})"
+        if s["other_pct_raw"] < 0:
+            line += f"  [raw {s['other_pct_raw']:+.1f}%: rounding or logs not in yet]"
+        L.append(line)
     fc = st["forecast"]
     if fc:
-        basis = (f"last {fc['basis_hours']:.1f} h" if fc["method"] == "window" else "week average")
+        basis = {"window": f"last {fc['basis_hours']:.1f} h", "week_average": "week average"}.get(
+            fc["method"], f"last {fc['basis_hours']:.1f} h blended with week average")
         if fc["hits_100_at"]:
             line = f"at this pace you'll hit 100% {_fmt(fc['hits_100_at'], cfg)}"
         else:
             line = f"projected {fc['projected_pct_at_reset']:.0f}% at reset"
-        L.append(f"  Forecast: {line} ({fc['pace_pct_per_hour']:.2f} pts/h, {basis})")
+        rng = ""
+        if fc.get("resets_at") and fc.get("projected_low") is not None:
+            rng = f"; range {fc['projected_low']:.0f}-{fc['projected_high']:.0f}% at reset"
+        L.append(f"  Forecast: {line} ({fc['pace_pct_per_hour']:.2f} pts/h, {basis}{rng})")
     cal = st["calibration"]
     lim = f"  Limit: ${st['limit_usd']:,.0f} ({st['limit_source']})"
     if cal:
         lim += (f"; estimate from {cal['n']} stretches ~${cal['estimate_usd']:,.0f} "
                 f"(median ${cal['median_usd']:,.0f}, {cal['confidence']} confidence)")
+        if cal.get("flags"):
+            lim += " [" + ", ".join(cal["flags"]) + "]"
     L.append(lim)
     # last 24 h, inside the same week
-    if r["account_pct"] is not None:
+    if r and r["account_pct"] is not None:
         t = parse(r["ts"])
         same = [x for x in current_week_runs(conn, account) if parse(x["ts"]) >= t - dt.timedelta(hours=24)]
         if len(same) > 1:
@@ -670,6 +929,6 @@ def report_text(conn, cfg, account: str = "default", *, now: dt.datetime | None 
                      f"known devices {r['local_usd'] - a['local_usd']:+,.2f} $" + oth)
     for an in st["anomalies"]:
         L.append(f"  ! {an['kind']}: {an['message']}")
-    if r["errors"]:
+    if r and r["errors"]:
         L.append("  Warnings: " + "; ".join(r["errors"]))
     return "\n".join(L)

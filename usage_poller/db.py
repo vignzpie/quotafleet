@@ -13,6 +13,7 @@ Schema versions (PRAGMA user_version). SCHEMA creates the latest tables; MIGRATI
 database from v-1 to v. Every step is idempotent, so re-running one is harmless.
   1  initial tables
   2  indexes on usage_daily(date) and alerts(account, kind, ts); drop "(covered by ...)" placeholders
+  3  partial index on poll_runs with an account %, index on poll_runs(account, resets_at)
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ from typing import Iterable
 
 from .models import AccountWindow, PollRun, UsageDay
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS devices (
@@ -89,6 +90,10 @@ MIGRATIONS: dict[int, str] = {
 CREATE INDEX IF NOT EXISTS usage_daily_date ON usage_daily (date, device);
 CREATE INDEX IF NOT EXISTS alerts_kind_ts ON alerts (account, kind, ts);
 DELETE FROM alerts WHERE message LIKE '(covered by %';
+""",
+    3: """
+CREATE INDEX IF NOT EXISTS poll_runs_pct ON poll_runs (account, ts) WHERE account_pct IS NOT NULL;
+CREATE INDEX IF NOT EXISTS poll_runs_resets ON poll_runs (account, resets_at);
 """,
 }
 
@@ -156,6 +161,22 @@ def insert_account_windows(conn, wins: Iterable[AccountWindow]) -> None:
     conn.commit()
 
 
+def latest_window_ts(conn, account: str, window: str) -> str | None:
+    """ts of the newest stored reading of one account window, or None."""
+    r = conn.execute("SELECT ts FROM account_windows WHERE account=? AND window=? ORDER BY ts DESC LIMIT 1",
+                     (account, window)).fetchone()
+    return r["ts"] if r else None
+
+
+def insert_new_account_windows(conn, wins: Iterable[AccountWindow]) -> int:
+    """Like insert_account_windows, but skip a window whose ts equals the newest stored ts for the same
+    (account, window): a replayed reading (e.g. [account] source = "statusline") is stored once.
+    Returns how many rows were inserted."""
+    new = [w for w in wins if latest_window_ts(conn, w.account, w.window) != w.ts]
+    insert_account_windows(conn, new)
+    return len(new)
+
+
 def insert_poll_run(conn, r: PollRun) -> int:
     cur = conn.execute(
         """INSERT INTO poll_runs (ts, account, week_start, resets_at, account_pct, local_usd, limit_usd,
@@ -199,6 +220,54 @@ def usage_by_date_device(conn, since: str | None = None) -> list[tuple[str, str,
     if since:
         q += " WHERE date >= ?"; a.append(since)
     return [(r["date"], r["device"], r["c"]) for r in conn.execute(q + " GROUP BY date, device ORDER BY date", a)]
+
+
+def usage_total_since(conn, since_date: str, device: str | None = None, until_date: str | None = None) -> float:
+    """Total cost from since_date (inclusive, local date) onward, optionally before until_date
+    (exclusive) and for one device."""
+    q, a = "SELECT coalesce(sum(cost_usd), 0) FROM usage_daily WHERE date >= ?", [since_date]
+    if until_date:
+        q += " AND date < ?"; a.append(until_date)
+    if device:
+        q += " AND device = ?"; a.append(device)
+    return float(conn.execute(q, a).fetchone()[0])
+
+
+PCT_RUN_COLS = "id, ts, account, week_start, resets_at, account_pct, local_usd, limit_usd, local_pct, other_pct"
+
+
+def pct_runs(conn, account: str = "default", since: str | None = None, light: bool = False) -> list[dict]:
+    """poll_runs that carry an account %, oldest first (uses the poll_runs_pct partial index).
+    light=True leaves out by_device and errors (no JSON decoding), for scans over many weeks."""
+    q = f"SELECT {PCT_RUN_COLS if light else '*'} FROM poll_runs WHERE account=? AND account_pct IS NOT NULL"
+    a = [account]
+    if since:
+        q += " AND ts >= ?"; a.append(since)
+    rows = conn.execute(q + " ORDER BY ts", a)
+    if light:
+        return [dict(r) for r in rows]
+    return [dict(r, by_device=json.loads(r["by_device"]), errors=json.loads(r["errors"])) for r in rows]
+
+
+def latest_pct_run(conn, account: str = "default") -> dict | None:
+    r = conn.execute("SELECT * FROM poll_runs WHERE account=? AND account_pct IS NOT NULL ORDER BY ts DESC LIMIT 1",
+                     (account,)).fetchone()
+    return dict(r, by_device=json.loads(r["by_device"]), errors=json.loads(r["errors"])) if r else None
+
+
+def latest_windows(conn, account: str = "default") -> dict[str, dict]:
+    """{window: {used_pct, resets_at, ts}} of each window's newest reading. Skip-scans the
+    (account, window, ts) index, so it stays fast with hundreds of thousands of readings."""
+    out, w = {}, ""
+    while True:
+        r = conn.execute("SELECT min(window) FROM account_windows WHERE account=? AND window > ?",
+                         (account, w)).fetchone()
+        if r is None or r[0] is None:
+            return out
+        w = r[0]
+        row = conn.execute("""SELECT used_pct, resets_at, ts FROM account_windows WHERE account=? AND window=?
+                              ORDER BY ts DESC, id DESC LIMIT 1""", (account, w)).fetchone()
+        out[w] = {"used_pct": row["used_pct"], "resets_at": row["resets_at"], "ts": row["ts"]}
 
 
 def usage_daily(conn, since: str | None = None, until: str | None = None, device: str | None = None) -> list[dict]:

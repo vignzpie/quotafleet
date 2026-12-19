@@ -8,9 +8,11 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from usage_poller import account, config, db, statusline
 from usage_poller.config import AccountCfg
+from usage_poller.models import UsageDay
 
 try:
     from tests.helpers import add_run
@@ -173,6 +175,11 @@ class OutputTest(Base):
         for i, p in enumerate([50, 52, 54, 56, 58]):
             add_run(conn, start + dt.timedelta(hours=i), p, local=200.0 + 10 * i, resets=RESET,
                     by_device={"laptop": 200.0 + 10 * i})
+        # live local totals come from usage_daily: $240 this week (laptop $200 + pi $40)
+        db.upsert_usage(conn, [UsageDay("laptop", "claude_code", "2026-12-16", 120.0),
+                               UsageDay("laptop", "claude_code", "2026-12-19", 80.0),
+                               UsageDay("pi", "claude_code", "2026-12-18", 40.0),
+                               UsageDay("laptop", "claude_code", "2026-12-14", 999.0)])   # last week
         conn.close()
 
     def test_full_line_from_db(self):
@@ -186,10 +193,11 @@ class OutputTest(Base):
         cfg = self.make_cfg(format="{week}|{other}|{local}|{five_hour}|{forecast}|{resets_in}|{model}|{session_cost}")
         self.assertEqual(self.run_sl(SAMPLE, cfg=cfg), "62|38|24|12|100% Sun 09:00|3d 7h|Opus|$1.23\n")
 
-    def test_db_only_uses_run_other_pct(self):
+    def test_db_only_uses_snapshot(self):
         self.seed()
         out = self.run_sl({"model": {"display_name": "Opus"}})
-        self.assertEqual(out, "other 34% · 100% Sun 09:00\n")   # no stored windows yet: week unknown
+        # no stored windows: the week % comes from the latest poll (58%), local live from usage_daily
+        self.assertEqual(out, "58% wk · other 34% · 100% Sun 09:00\n")
 
     def test_colors(self):
         self.seed()
@@ -275,6 +283,56 @@ class AccountSourceTest(Base):
         self.assertEqual(runs[0].account_pct, 62.4)
         self.assertEqual(runs[0].resets_at, RESET.isoformat())
         self.assertEqual(runs[0].errors, [])
+
+    def test_repeated_polls_do_not_copy_windows(self):
+        from usage_poller import poller
+        conn = db.connect(self.db)
+        self.addCleanup(conn.close)
+        statusline.record(conn, "default", statusline.parse_rate_limits(SAMPLE))
+        for _ in range(3):
+            self.assertEqual(poller.poll(self.cfg, conn, collect=False)[0].account_pct, 62.4)
+        self.assertEqual(conn.execute("SELECT count(*) FROM account_windows").fetchone()[0], 2)
+        self.assertEqual(conn.execute("SELECT count(*) FROM poll_runs").fetchone()[0], 3)
+
+
+class SnapshotPlaceholderTest(Base):
+    seed = OutputTest.seed
+
+    def test_other_never_negative(self):
+        self.seed()
+        out = self.run_sl({"rate_limits": {"seven_day": {"used_percentage": 20, "resets_at": RESET.isoformat()}}},
+                          cfg=self.make_cfg(format="{week}|{local}|{other}"))
+        self.assertEqual(out, "20|24|0\n")      # 20 - 24 would be -4: clamped
+
+    def test_device_placeholder(self):
+        self.seed()
+        out = self.run_sl(SAMPLE, cfg=self.make_cfg(format="{week}% · me {device}", device="pi"))
+        self.assertEqual(out, "62% · me $40.00\n")
+        # [agent] device is used when [statusline] device is not set
+        cfg = self.make_cfg(format="me {device}")
+        cfg.this_device = "laptop"
+        self.assertEqual(self.run_sl(SAMPLE, cfg=cfg), "me $200.00\n")
+        # a hostname match against [[devices]]
+        cfg = self.make_cfg(format="me {device}")
+        from usage_poller.config import DeviceCfg
+        cfg.devices = [DeviceCfg(id="pi", name="Pi", sources=[])]
+        with mock.patch("socket.gethostname", return_value="PI.local"):
+            self.assertEqual(self.run_sl(SAMPLE, cfg=cfg), "me $40.00\n")
+        with mock.patch("socket.gethostname", return_value="elsewhere"):
+            self.assertEqual(self.run_sl(SAMPLE, cfg=cfg), "\n")       # unknown device: segment left out
+
+    def test_headroom_placeholder(self):
+        self.seed()
+        out = self.run_sl(SAMPLE, cfg=self.make_cfg(format="{week}% · {headroom} left"))
+        self.assertEqual(out, "62% · 21h 00m left\n")     # 100% at Sun 09:00, now Sat 12:00
+        conn = db.connect(self.db)
+        add_run(conn, NOW, 58.0, local=240.0)               # flat now: won't reach 100% before the reset
+        for i in range(1, 8):
+            add_run(conn, NOW + dt.timedelta(hours=i), 58.0, local=240.0)
+        conn.close()
+        out = self.run_sl(SAMPLE, cfg=self.make_cfg(format="{week}% · {headroom} left"),
+                          now=NOW + dt.timedelta(hours=7))
+        self.assertEqual(out, "62%\n")
 
 
 if __name__ == "__main__":
