@@ -3,6 +3,8 @@
 Sources:
   hermes   run `hermes usage --json` (Hermes handles the OAuth token and its refresh)
   oauth    read Claude Code's OAuth access token (read-only) and call the usage endpoint directly
+  statusline  no network: the latest windows `usage-poller statusline` stored from Claude Code's
+              status line JSON (rate_limits); see docs/integrations.md
   none     skip; the dashboard then shows local usage only
 
 oauth options:
@@ -15,6 +17,9 @@ oauth options:
 
 The token is never refreshed here: refresh tokens rotate, so refreshing would log Claude Code out.
 When it has expired, open Claude Code once and it renews it.
+
+statusline options:
+  max_age_s         = 1800    newer readings only; older -> error (so a stale % is never recorded as current)
 """
 from __future__ import annotations
 
@@ -56,6 +61,8 @@ def fetch(acc: AccountCfg, cfg=None) -> list[AccountWindow]:
         return fetch_hermes(acc)
     if acc.source == "oauth":
         return fetch_oauth(acc, cache_path(acc, cfg))
+    if acc.source == "statusline":
+        return fetch_statusline(acc, cfg)
     raise ValueError(f"unknown account source {acc.source!r}")
 
 
@@ -324,3 +331,55 @@ def fetch_oauth(acc: AccountCfg, cache_file: str | None = None, now: float | Non
     ts = dt.datetime.fromtimestamp(now, dt.timezone.utc).isoformat(timespec="seconds")
     _save_cache(cache_file, acc.id, {"fetched_at": now, "ts": ts, "data": data})
     return parse_oauth_usage(data, ts, acc.id)
+
+
+# ---------------------------------------------------------------- statusline
+
+STATUSLINE_MAX_AGE_S = 1800
+
+
+def fetch_statusline(acc: AccountCfg, cfg=None, now: float | None = None) -> list[AccountWindow]:
+    """Latest stored window of each kind for this account, as captured by `usage-poller statusline`.
+
+    No network. Only readings within max_age_s of now are returned; readings from an older capture
+    than the newest one are dropped, so all returned windows come from the same moment-ish."""
+    import sqlite3
+    path = getattr(cfg, "db", None)
+    if not path:
+        raise RuntimeError("account source 'statusline' needs the hub database")
+    if path != ":memory:" and not os.path.exists(path):
+        raise RuntimeError("no statusline data yet: add `usage-poller statusline` as Claude Code's statusLine")
+    now = time.time() if now is None else now
+    max_age = float(acc.options.get("max_age_s", STATUSLINE_MAX_AGE_S))
+    conn = sqlite3.connect(path, timeout=5)
+    try:
+        rows = conn.execute(
+            """SELECT w.window, w.used_pct, w.resets_at, w.ts, w.raw FROM account_windows w
+               JOIN (SELECT window, max(ts) mts FROM account_windows WHERE account=? GROUP BY window) m
+                 ON w.window = m.window AND w.ts = m.mts
+               WHERE w.account=? ORDER BY w.id""", (acc.id, acc.id)).fetchall()
+    except sqlite3.Error as e:
+        raise RuntimeError(f"cannot read statusline windows: {e}") from None
+    finally:
+        conn.close()
+    latest: dict[str, tuple] = {r[0]: r for r in rows}
+    if not latest:
+        raise RuntimeError("no statusline data yet: add `usage-poller statusline` as Claude Code's statusLine")
+    def _ts(r):
+        return dt.datetime.fromisoformat(r[3].replace("Z", "+00:00")).timestamp()
+    newest = max(_ts(r) for r in latest.values())
+    if now - newest > max_age:
+        raise RuntimeError(f"statusline data is {int((now - newest) / 60)} min old (max_age_s={max_age:g}); "
+                           "is a Claude Code session running?")
+    out = []
+    for name, r in latest.items():
+        if newest - _ts(r) > max_age:
+            continue
+        try:
+            raw = json.loads(r[4]) if r[4] else {}
+        except ValueError:
+            raw = {}
+        raw = raw if isinstance(raw, dict) else {}
+        out.append(AccountWindow(ts=r[3], window=name, used_pct=float(r[1]), resets_at=r[2], account=acc.id,
+                                 raw={**raw, "replayed_from": "statusline"}))
+    return out
