@@ -286,14 +286,33 @@ def _fallback_weeks(conn, cfg, account: str, limit: int) -> list[dict]:
     return out[:limit]
 
 
+def _wkey(w: dict) -> str:
+    return w.get("resets_at") or w.get("week_start") or ""
+
+
 def weeks(conn, cfg, account: str, limit: int = 12) -> list[dict]:
+    """analytics.weeks(), plus local-only weeks (polls without an account %) if analytics left them out."""
     fn = getattr(analytics, "weeks", None)
-    if callable(fn):
-        try:
-            return list(fn(conn, cfg, account, limit=limit))
-        except Exception:
-            traceback.print_exc()
-    return _fallback_weeks(conn, cfg, account, limit)
+    if not callable(fn):
+        return _fallback_weeks(conn, cfg, account, limit)
+    try:
+        out = list(fn(conn, cfg, account, limit=limit))
+    except Exception:
+        traceback.print_exc()
+        return _fallback_weeks(conn, cfg, account, limit)
+    known = [_parse_ts(_wkey(w)) for w in out]
+    extra = []
+    for w in _fallback_weeks(conn, cfg, account, limit):
+        t = _parse_ts(_wkey(w))
+        if w.get("final_account_pct") is not None or t is None:
+            continue
+        if any(k is not None and abs((k - t).total_seconds()) <= 3600 for k in known):
+            continue
+        extra.append(w)
+    if not extra:
+        return out
+    out = sorted(out + extra, key=_wkey, reverse=True)
+    return out[:limit] if limit else out
 
 
 def _fmt(v) -> str:

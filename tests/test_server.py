@@ -193,9 +193,13 @@ class ServerTest(unittest.TestCase):
 
     def test_weeks_local_only(self):
         _, _, weeks = self.s.get_json("/api/weeks")
-        for w in weeks:
-            if w.get("final_account_pct") is None:  # local-only rows (when analytics reports them)
-                self.assertIsNotNone(w.get("local_usd"))
+        local = [w for w in weeks if w.get("final_account_pct") is None]
+        self.assertEqual(len(local), 1)  # the oldest seeded week had no account %
+        self.assertEqual(weeks[-1], local[0])
+        self.assertGreater(local[0]["local_usd"], 0)
+        keys = [w["resets_at"] for w in weeks]
+        self.assertEqual(keys, sorted(keys, reverse=True))
+        self.assertEqual(len(set(keys)), len(keys))
 
     def test_account_series(self):
         st, _, rows = self.s.get_json("/api/account?window=five_hour")
