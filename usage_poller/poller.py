@@ -61,7 +61,7 @@ def poll(cfg: Config, conn=None, collect: bool = True) -> list[PollRun]:
         errors = []
         wins = []
         try:
-            wins = account.fetch(acc)
+            wins = account.fetch(acc, cfg)
             db.insert_account_windows(conn, wins)
         except Exception as e:
             errors.append(f"account {acc.id}: {e}")

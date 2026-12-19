@@ -1,0 +1,17 @@
+{
+  "provider": "anthropic",
+  "source": "oauth",
+  "title": "Claude",
+  "plan": "max",
+  "fetched_at": "2026-12-19T17:40:00+00:00",
+  "windows": [
+    {"label": "Current week", "used_percent": 93.0, "resets_at": "2026-12-23T19:00:00+00:00", "detail": null},
+    {"label": "Fable week", "used_percent": 0.0, "resets_at": "2026-12-23T19:00:00+00:00", "detail": null}
+  ],
+  "details": [
+    "Extra usage: off",
+    "Usage credits spent: 0.00 USD",
+    "This week by surface: Claude Code 99%, Chats 1%, Cowork 0%, Other 0%"
+  ],
+  "unavailable_reason": null
+}
