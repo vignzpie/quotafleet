@@ -28,4 +28,57 @@ jobs:
           python -m usage_poller --help
           python -m usage_poller init --help
       - name: Unit tests
-        run: python -m unittest discover -s tests -v
+        run: python -W error::ResourceWarning -m unittest discover -s tests -v
+
+  package:
+    name: wheel / ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build the wheel
+        run: python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/dist" .
+      - name: Install it in a fresh venv, outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m venv venv
+          venv/bin/pip install dist/usage_poller-*.whl
+          venv/bin/usage-poller --help
+          venv/bin/usage-poller --version
+          venv/bin/usage-poller init --yes --path "$RUNNER_TEMP/cfg/config.toml"
+          venv/bin/python - <<'PY'
+          import os, usage_poller, usage_poller.server as s
+          assert not usage_poller.__file__.startswith(os.environ["GITHUB_WORKSPACE"]), usage_poller.__file__
+          for f in ("index.html", "app.js", "style.css"):
+              assert os.path.isfile(os.path.join(s.WEB_DIR, f)), f"{f} missing from the wheel"
+          print("web assets ok:", s.WEB_DIR)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
+        with:
+          name: wheel
+          path: ${{ runner.temp }}/dist/*.whl
+
+  docker:
+    name: docker build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -t usage-poller:ci .
+      - name: Smoke test
+        run: |
+          docker run --rm --entrypoint sh usage-poller:ci -c 'usage-poller --version && ccusage --version'
+          printf '[hub]\ntimezone = "UTC"\n[account]\nsource = "none"\n[alerts]\nnotify = []\n' > "$RUNNER_TEMP/config.toml"
+          docker run -d --name up -p 127.0.0.1:18787:8787 -v "$RUNNER_TEMP/config.toml:/config/config.toml:ro" usage-poller:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:18787/healthz && break; sleep 1; done
+          curl -fsS -o /dev/null http://127.0.0.1:18787/
+          docker logs up
+          docker rm -f up

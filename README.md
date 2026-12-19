@@ -54,13 +54,23 @@ alerts you before you do.
 Only aggregated numbers move: per device, per source, per day — cost, tokens, sessions, cost per
 model. Never prompts, never transcripts, never credentials.
 
+## Install
+
+Python 3.11+, no dependencies from PyPI. `node` is needed wherever ccusage runs.
+
+```bash
+pipx install git+https://github.com/<owner>/usage-poller     # or: pip install git+https://...
+usage-poller --version
+```
+
+From a checkout: `pip install .` (or `pip install -e .` to hack on it, or skip installing and run
+`python -m usage_poller ...`). ccusage is taken from `node_modules/.bin` in a checkout after the
+optional `npm ci` (which pins it), else `ccusage` on `PATH`, else `npx -y ccusage@<pinned>`.
+Docker: `docker compose up -d --build`, see [docs/deploy.md](docs/deploy.md#3-docker).
+
 ## Quick start
 
 ```bash
-git clone <this repo> usage-poller && cd usage-poller
-pip install -e .            # or run everything as `python -m usage_poller ...`
-npm ci                      # optional: pins ccusage locally (otherwise `npx` is used)
-
 usage-poller init           # detects ~/.claude, ~/.hermes, ~/.codex; writes ~/.config/usage-poller/config.toml
 usage-poller poll           # one snapshot: account %, local %, other devices + web
 usage-poller serve          # dashboard on http://127.0.0.1:8787
@@ -137,6 +147,23 @@ usage-poller install push     # every 5 minutes
 
 If the hub is down, pushes are spooled locally and sent next time. Each push re-sends the last
 35 days; rows are upserted, so nothing is double-counted.
+
+## Deploy
+
+**[docs/deploy.md](docs/deploy.md)** covers each setup step by step:
+
+- **Single machine**: `usage-poller install poll` and `install serve` (launchd on macOS, systemd
+  `--user` on Linux).
+- **Hub on a Raspberry Pi or home server**, with laptops pushing over HTTPS.
+- **Docker**: `compose.yaml` runs the hub (dashboard + poll loop) with node and a pinned ccusage
+  built in. `~/.claude` and the config are mounted read-only and the DB lives on a volume.
+  The `oauth` and `hermes` account sources need credentials on the host, so in a container use
+  `[account] source = "statusline"` (fed by a pushing device) or `"none"`.
+- **Reverse proxy + TLS**, and **backups** with SQLite's online `.backup`.
+
+To get data out, `usage-poller export --what daily|runs|weeks|account --format csv|json|jsonl
+[--since 30d] [--out FILE]`. `--format artifact` writes `{"rows": [...], "meta": [...]}`, the
+latest poll per day, for embedding in other dashboards.
 
 ## Dashboard
 
