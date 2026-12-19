@@ -1,0 +1,30 @@
+# usage-poller hub in a container.
+#
+#   cp config.example.toml config.toml   # then edit it, see docs/deploy.md#docker
+#   docker compose up -d --build
+#   open http://127.0.0.1:8787
+#
+# The dashboard is published on the host's loopback only. To accept pushes from other machines,
+# put a reverse proxy with TLS in front (docs/deploy.md) or change the bind address below.
+services:
+  usage-poller:
+    build:
+      context: .
+      args:
+        APP_UID: "${APP_UID:-1000}"     # match the owner of ~/.claude on the host (`id -u`)
+        APP_GID: "${APP_GID:-1000}"
+    image: usage-poller:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${USAGE_POLLER_PORT:-8787}:8787"
+    environment:
+      POLL_INTERVAL: "300"              # seconds between polls; 0 = serve only (e.g. every device pushes)
+      TZ: "America/New_York"            # only affects log timestamps; the [hub] timezone drives the numbers
+      # USAGE_POLLER_TOKEN: "..."       # ingest token, instead of [hub] ingest_token in the file
+    volumes:
+      - ./config.toml:/config/config.toml:ro
+      - ${HOME}/.claude:/home/app/.claude:ro
+      - usage-data:/home/app/.local/share/usage-poller
+
+volumes:
+  usage-data:

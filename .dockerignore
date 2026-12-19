@@ -1,0 +1,21 @@
+# Only pyproject.toml, README.md, usage_poller/, package*.json and docker/ are needed.
+.git
+.github
+**/__pycache__
+**/*.pyc
+*.egg-info
+build
+dist
+.venv
+node_modules
+data
+tests
+contrib
+docs
+*.db
+*.db-*
+config.toml
+config.json
+compose.yaml
+Dockerfile
+.dockerignore
