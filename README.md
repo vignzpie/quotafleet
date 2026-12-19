@@ -142,6 +142,17 @@ current account % vs. local %, "other devices + web", per-device breakdown, the 
 forecast, and the estimated limit. Also `/api/status`, `/api/runs`, `/api/daily`, `/api/devices`,
 `/api/weeks`, Prometheus `/metrics`, and `/healthz`. Set `[hub] read_token` to require a token.
 
+## Integrations
+
+- **Claude Code status line**: `usage-poller statusline` shows `62% wk · other 18% · 100% Sun 04:38 · 5h 12%`
+  under every prompt. It also records the account % that Claude Code passes in, with no API calls
+  (`[account] source = "statusline"` then needs no OAuth polling at all).
+- **MCP server**: `claude mcp add usage-poller -- usage-poller mcp` lets Claude check your quota
+  itself, e.g. `should_i_wait` before a big job.
+- **Prometheus `/metrics`**, the **JSON API**, and cron/launchd scheduling.
+
+Setup and options: **[docs/integrations.md](docs/integrations.md)**.
+
 ## Alerts
 
 Each `poll` checks thresholds (default 50/75/90/100% — each fires once per week) and the forecast
