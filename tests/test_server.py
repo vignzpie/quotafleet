@@ -1,0 +1,293 @@
+import datetime as dt
+import http.client
+import json
+import os
+import re
+import shutil
+import tempfile
+import threading
+import unittest
+
+from usage_poller import db, server
+
+NOW = dt.datetime(2026, 12, 19, 12, 0, tzinfo=dt.timezone.utc)
+INGEST = "s3cret-ingest"
+READ = "r3ad-token"
+
+
+class _Srv:
+    """A real server on an ephemeral port, backed by a seeded temp DB."""
+
+    def __init__(self, **hub):
+        self.dir = tempfile.mkdtemp(prefix="up-test-")
+        self.cfg = server.demo_config(os.path.join(self.dir, "t.db"), **hub)
+        conn = db.connect(self.cfg.db)
+        self.seed = server.seed_demo(conn, now=NOW, past_weeks=2)
+        conn.close()
+        self.httpd = server.make_server(self.cfg, "127.0.0.1", 0, quiet=True)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def request(self, method, path, body=None, headers=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            c.request(method, path, body=body, headers=headers or {})
+            r = c.getresponse()
+            return r.status, dict(r.getheaders()), r.read()
+        finally:
+            c.close()
+
+    def get_json(self, path, **kw):
+        status, headers, body = self.request("GET", path, **kw)
+        return status, headers, json.loads(body) if body else None
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+class ServerTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.s = _Srv(ingest_token=INGEST)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.s.close()
+
+    def test_healthz(self):
+        st, h, j = self.s.get_json("/healthz")
+        self.assertEqual(st, 200)
+        self.assertTrue(j["ok"])
+        self.assertTrue(h["Content-Type"].startswith("application/json"))
+
+    def test_dashboard_and_static(self):
+        st, h, body = self.s.request("GET", "/")
+        self.assertEqual(st, 200)
+        self.assertIn("text/html", h["Content-Type"])
+        self.assertIn(b"/static/app.js", body)
+        self.assertIn("default-src 'self'", h["Content-Security-Policy"])
+        st, h, body = self.s.request("GET", "/static/app.js")
+        self.assertEqual(st, 200)
+        self.assertIn("javascript", h["Content-Type"])
+        st, h, _ = self.s.request("GET", "/static/style.css")
+        self.assertEqual(st, 200)
+        self.assertIn("text/css", h["Content-Type"])
+
+    def test_no_external_requests_in_web(self):
+        for name in os.listdir(server.WEB_DIR):
+            with open(os.path.join(server.WEB_DIR, name), encoding="utf-8") as f:
+                text = f.read()
+            self.assertIsNone(re.search(r"(src|href)=\"https?://|url\(\s*['\"]?https?://|@import", text), name)
+
+    def test_path_traversal_blocked(self):
+        for p in ["/static/../server.py", "/static/%2e%2e/server.py", "/static/..%2fserver.py",
+                  "/static/%2e%2e%2f%2e%2e%2fpyproject.toml", "/static//etc/passwd", "/static/%2fetc%2fpasswd",
+                  "/static/../../tests/test_server.py", "/static/", "/static/nope.js", "/static/a%00.js"]:
+            st, _, body = self.s.request("GET", p)
+            self.assertEqual(st, 404, p)
+            self.assertNotIn(b"import", body, p)
+
+    def test_status(self):
+        st, h, j = self.s.get_json("/api/status")
+        self.assertEqual(st, 200)
+        self.assertEqual(h.get("Cache-Control"), "no-store")
+        d = j["default"]
+        for k in ["account", "now", "latest", "limit_usd", "limit_source", "forecast", "calibration",
+                  "windows", "devices", "anomalies", "alerts"]:
+            self.assertIn(k, d)
+        self.assertEqual(d["limit_usd"], server.DEMO_LIMIT)
+        self.assertIn("week", d["windows"])
+        self.assertIn("five_hour", d["windows"])
+        ids = {x["id"] for x in d["devices"]}
+        self.assertTrue({x[0] for x in server.DEMO_DEVICES} <= ids)
+        self.assertIsNotNone(d["latest"]["account_pct"])
+
+    def test_runs_and_downsample(self):
+        st, _, rows = self.s.get_json("/api/runs")
+        self.assertEqual(st, 200)
+        self.assertGreater(len(rows), 50)
+        self.assertEqual(rows, sorted(rows, key=lambda r: r["ts"]))
+        st, _, few = self.s.get_json("/api/runs?limit=7")
+        self.assertEqual(len(few), 7)
+        self.assertEqual(few[-1]["ts"], rows[-1]["ts"])
+        self.assertEqual(few[0]["ts"], rows[0]["ts"])
+        st, _, cur = self.s.get_json("/api/runs?since=" + self.s.seed["week_start"].replace("+", "%2B"))
+        self.assertTrue(all(r["ts"] >= self.s.seed["week_start"] for r in cur))
+        self.assertLess(len(cur), len(rows))
+        self.assertEqual(self.s.get_json("/api/runs?limit=abc")[0], 400)
+        self.assertEqual(self.s.get_json("/api/runs?account=nobody")[0], 404)
+
+    def test_downsample_unit(self):
+        rows = list(range(10_001))
+        out = server.downsample(rows, 2000)
+        self.assertEqual(len(out), 2000)
+        self.assertEqual(out[0], 0)
+        self.assertEqual(out[-1], 10_000)
+        self.assertEqual(server.downsample([1, 2, 3], 10), [1, 2, 3])
+
+    def test_daily_filters(self):
+        st, _, rows = self.s.get_json("/api/daily?since=2026-12-10&until=2026-12-12&device=mac")
+        self.assertEqual(st, 200)
+        self.assertTrue(rows)
+        self.assertTrue(all(r["device"] == "mac" and "2026-12-10" <= r["date"] <= "2026-12-12" for r in rows))
+
+    def test_account_series(self):
+        st, _, rows = self.s.get_json("/api/account?window=five_hour")
+        self.assertEqual(st, 200)
+        self.assertEqual(len(rows), 1)
+        st, _, rows = self.s.get_json("/api/account")
+        self.assertGreater(len(rows), 10)
+
+    def test_devices_and_weeks(self):
+        st, _, devs = self.s.get_json("/api/devices")
+        self.assertEqual(st, 200)
+        self.assertEqual(len(devs), len(server.DEMO_DEVICES))
+        st, _, weeks = self.s.get_json("/api/weeks")
+        self.assertEqual(st, 200)
+        self.assertEqual(len(weeks), 3)  # current + 2 past weeks
+        self.assertEqual(weeks[0]["resets_at"], self.s.seed["resets_at"])
+        for k in ["week_start", "resets_at", "final_account_pct", "local_usd", "local_pct", "other_pct"]:
+            self.assertIn(k, weeks[0])
+
+    def test_config_hides_tokens(self):
+        st, _, j = self.s.get_json("/api/config")
+        self.assertEqual(st, 200)
+        self.assertTrue(j["ingest_enabled"])
+        blob = json.dumps(j)
+        for path in ["/api/status", "/api/config", "/metrics", "/"]:
+            blob += self.s.request("GET", path)[2].decode()
+        self.assertNotIn(INGEST, blob)
+
+    def test_metrics_format(self):
+        st, h, body = self.s.request("GET", "/metrics")
+        self.assertEqual(st, 200)
+        self.assertTrue(h["Content-Type"].startswith("text/plain; version=0.0.4"))
+        text = body.decode()
+        sample = re.compile(r'^[a-zA-Z_:][a-zA-Z0-9_:]*(\{([a-zA-Z_][a-zA-Z0-9_]*="([^"\\]|\\.)*",?)*\})? '
+                            r'(-?[0-9.eE+-]+|NaN|[+-]Inf)$')
+        for line in text.strip().splitlines():
+            if line.startswith("#"):
+                self.assertRegex(line, r"^# (HELP|TYPE) usage_poller_\w+ .+$")
+            else:
+                self.assertRegex(line, sample)
+        for name in ["usage_poller_account_pct", "usage_poller_local_pct", "usage_poller_other_pct",
+                     "usage_poller_forecast_hours_to_100"]:
+            self.assertIn(f"# TYPE {name} gauge", text)
+        self.assertRegex(text, r'usage_poller_account_pct\{account="default"\} \d')
+        self.assertRegex(text, r'usage_poller_device_week_usd\{account="default",device="mac"\} \d')
+
+    # ----- ingest
+    def _payload(self, dev="pushy"):
+        return {"version": 1, "device": {"id": dev, "name": "Pushy"},
+                "usage_daily": [{"device": "mac", "source": "claude_code", "date": "2026-12-18", "cost_usd": 3.5}]}
+
+    def _post(self, body, token=INGEST, ctype="application/json"):
+        h = {"Content-Type": ctype}
+        if token is not None:
+            h["Authorization"] = f"Bearer {token}"
+        return self.s.request("POST", "/api/ingest", body=body, headers=h)
+
+    def test_ingest_ok(self):
+        st, _, body = self._post(json.dumps(self._payload()).encode())
+        self.assertEqual(st, 200, body)
+        j = json.loads(body)
+        self.assertEqual(j["device"], "pushy")
+        self.assertEqual(j["usage_rows"], 1)
+        _, _, rows = self.s.get_json("/api/daily?device=pushy")
+        self.assertEqual(len(rows), 1)  # row forced onto the pushing device, not "mac"
+        _, _, devs = self.s.get_json("/api/devices")
+        self.assertEqual(next(d for d in devs if d["id"] == "pushy")["kind"], "pushed")
+
+    def test_ingest_auth(self):
+        body = json.dumps(self._payload("intruder")).encode()
+        self.assertEqual(self._post(body, token="wrong")[0], 401)
+        self.assertEqual(self._post(body, token=None)[0], 401)
+        self.assertEqual(self._post(body, token="")[0], 401)
+        st, _, _ = self.s.request("POST", "/api/ingest", body=body, headers={"Authorization": "Basic " + INGEST})
+        self.assertEqual(st, 401)
+        _, _, rows = self.s.get_json("/api/daily?device=intruder")
+        self.assertEqual(rows, [])
+
+    def test_ingest_bad_bodies(self):
+        self.assertEqual(self._post(b"{not json")[0], 400)
+        self.assertEqual(self._post(b"[1,2]")[0], 400)
+        self.assertEqual(self._post(json.dumps({"version": 99, "device": {"id": "x"}}).encode())[0], 400)
+        self.assertEqual(self._post(json.dumps({"version": 1}).encode())[0], 400)
+        bad_date = self._payload(); bad_date["usage_daily"][0]["date"] = "yesterday"
+        self.assertEqual(self._post(json.dumps(bad_date).encode())[0], 400)
+
+    def test_ingest_oversize(self):
+        big = b'{"pad":"' + b"x" * (server.MAX_BODY + 10) + b'"}'
+        try:
+            st = self._post(big)[0]
+        except (ConnectionResetError, BrokenPipeError):
+            st = 413  # server may close before the whole body is sent; acceptable
+        self.assertEqual(st, 413)
+        # server still alive afterwards
+        self.assertEqual(self.s.get_json("/healthz")[0], 200)
+
+    def test_unknown_routes(self):
+        self.assertEqual(self.s.request("GET", "/api/nope")[0], 404)
+        self.assertEqual(self.s.request("POST", "/api/status", body=b"{}")[0], 404)
+
+
+class NoIngestTokenTest(unittest.TestCase):
+    def setUp(self):
+        os.environ.pop("USAGE_POLLER_TOKEN", None)
+        self.s = _Srv()
+
+    def tearDown(self):
+        self.s.close()
+
+    def test_ingest_disabled_is_404(self):
+        st, _, _ = self.s.request("POST", "/api/ingest", body=b"{}", headers={"Authorization": "Bearer x"})
+        self.assertEqual(st, 404)
+
+
+class ReadTokenTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.s = _Srv(read_token=READ)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.s.close()
+
+    def test_requires_token(self):
+        for p in ["/", "/static/app.js", "/api/status", "/api/runs", "/metrics", "/api/weeks"]:
+            self.assertEqual(self.s.request("GET", p)[0], 401, p)
+            self.assertEqual(self.s.request("GET", p, headers={"Authorization": "Bearer nope"})[0], 401, p)
+
+    def test_healthz_is_open(self):
+        self.assertEqual(self.s.request("GET", "/healthz")[0], 200)
+
+    def test_bearer_query_and_cookie(self):
+        self.assertEqual(self.s.request("GET", "/api/status", headers={"Authorization": f"Bearer {READ}"})[0], 200)
+        st, h, _ = self.s.request("GET", f"/?token={READ}")
+        self.assertEqual(st, 200)
+        cookie = h.get("Set-Cookie", "")
+        self.assertIn("HttpOnly", cookie)
+        self.assertEqual(self.s.request("GET", "/static/app.js", headers={"Cookie": cookie.split(";")[0]})[0], 200)
+        self.assertEqual(self.s.request("GET", "/api/status?token=wrong")[0], 401)
+
+
+class StatusFallbackTest(unittest.TestCase):
+    def test_empty_db(self):
+        cfg = server.demo_config(":memory:")
+        conn = db.connect(":memory:")
+        st = server.status(conn, cfg, "default")
+        self.assertIsNone(st["latest"])
+        self.assertEqual(st["forecast"], {})
+        self.assertEqual(st["windows"], {})
+        self.assertEqual(len(st["devices"]), len(server.DEMO_DEVICES))
+        self.assertTrue(all(d["stale"] for d in st["devices"]))
+        self.assertEqual(server.weeks(conn, cfg, "default"), [])
+        self.assertIn("# TYPE usage_poller_account_pct gauge", server.metrics_text(conn, cfg))
+        conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
