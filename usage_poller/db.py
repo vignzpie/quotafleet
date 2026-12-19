@@ -1,0 +1,189 @@
+"""The central SQLite store. Every device's numbers end up here, whether the hub
+collected them itself or a device pushed them through the ingest API.
+
+Tables
+  devices            one row per device id (from config or first seen via ingest)
+  usage_daily        device x source x local date -> cost/tokens (upserted, so re-collecting is safe)
+  account_windows    every fetch of Anthropic's account-wide limit windows
+  poll_runs          what each poll concluded (account %, local %, other devices %)
+  settings           key/value (e.g. calibrated limit, last alert sent)
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from typing import Iterable
+
+from .models import AccountWindow, PollRun, UsageDay
+
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS devices (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'collected',   -- 'collected' (hub pulls) | 'pushed' (agent mode)
+  last_seen TEXT,
+  meta TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS usage_daily (
+  device TEXT NOT NULL,
+  source TEXT NOT NULL,
+  date TEXT NOT NULL,
+  cost_usd REAL NOT NULL,
+  tokens INTEGER NOT NULL DEFAULT 0,
+  sessions INTEGER NOT NULL DEFAULT 0,
+  models TEXT NOT NULL DEFAULT '{}',
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  PRIMARY KEY (device, source, date)
+);
+CREATE TABLE IF NOT EXISTS account_windows (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  account TEXT NOT NULL DEFAULT 'default',
+  window TEXT NOT NULL,
+  used_pct REAL NOT NULL,
+  resets_at TEXT,
+  raw TEXT
+);
+CREATE INDEX IF NOT EXISTS account_windows_ts ON account_windows (account, window, ts);
+CREATE TABLE IF NOT EXISTS poll_runs (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  account TEXT NOT NULL DEFAULT 'default',
+  week_start TEXT,
+  resets_at TEXT,
+  account_pct REAL,
+  local_usd REAL NOT NULL,
+  limit_usd REAL NOT NULL,
+  local_pct REAL NOT NULL,
+  other_pct REAL,
+  by_device TEXT NOT NULL DEFAULT '{}',
+  errors TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS poll_runs_ts ON poll_runs (account, ts);
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+"""
+
+
+def connect(path: str) -> sqlite3.Connection:
+    if path != ":memory:":
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    conn = sqlite3.connect(path, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL") if path != ":memory:" else None
+    conn.execute("PRAGMA foreign_keys=ON")
+    migrate(conn)
+    return conn
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    conn.executescript(SCHEMA)
+    (v,) = conn.execute("PRAGMA user_version").fetchone()
+    if v < SCHEMA_VERSION:
+        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    conn.commit()
+
+
+# ---------- writes ----------
+
+def upsert_device(conn, dev_id: str, name: str, kind: str = "collected", meta: dict | None = None,
+                  seen_at: str | None = None) -> None:
+    conn.execute(
+        """INSERT INTO devices (id, name, kind, last_seen, meta) VALUES (?,?,?,?,?)
+           ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind,
+             last_seen=coalesce(excluded.last_seen, devices.last_seen), meta=excluded.meta""",
+        (dev_id, name, kind, seen_at, json.dumps(meta or {})))
+    conn.commit()
+
+
+def upsert_usage(conn, rows: Iterable[UsageDay]) -> int:
+    n = 0
+    for r in rows:
+        conn.execute(
+            """INSERT INTO usage_daily (device, source, date, cost_usd, tokens, sessions, models, updated_at)
+               VALUES (?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+               ON CONFLICT(device, source, date) DO UPDATE SET cost_usd=excluded.cost_usd,
+                 tokens=excluded.tokens, sessions=excluded.sessions, models=excluded.models,
+                 updated_at=excluded.updated_at""",
+            (r.device, r.source, r.date, float(r.cost_usd), int(r.tokens), int(r.sessions), json.dumps(r.models)))
+        n += 1
+    conn.commit()
+    return n
+
+
+def insert_account_windows(conn, wins: Iterable[AccountWindow]) -> None:
+    for w in wins:
+        conn.execute("INSERT INTO account_windows (ts, account, window, used_pct, resets_at, raw) VALUES (?,?,?,?,?,?)",
+                     (w.ts, w.account, w.window, float(w.used_pct), w.resets_at, json.dumps(w.raw) if w.raw else None))
+    conn.commit()
+
+
+def insert_poll_run(conn, r: PollRun) -> int:
+    cur = conn.execute(
+        """INSERT INTO poll_runs (ts, account, week_start, resets_at, account_pct, local_usd, limit_usd,
+             local_pct, other_pct, by_device, errors) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+        (r.ts, r.account, r.week_start, r.resets_at, r.account_pct, r.local_usd, r.limit_usd, r.local_pct,
+         r.other_pct, json.dumps(r.by_device), json.dumps(r.errors)))
+    conn.commit()
+    return cur.lastrowid
+
+
+def set_setting(conn, key: str, value) -> None:
+    conn.execute("INSERT INTO settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                 (key, json.dumps(value)))
+    conn.commit()
+
+
+def get_setting(conn, key: str, default=None):
+    row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return json.loads(row["value"]) if row else default
+
+
+# ---------- reads ----------
+
+def devices(conn) -> list[dict]:
+    return [dict(r, meta=json.loads(r["meta"])) for r in conn.execute("SELECT * FROM devices ORDER BY id")]
+
+
+def usage_by_device_since(conn, since_date: str) -> dict[str, float]:
+    """device -> total cost from since_date (inclusive, local date) onward."""
+    return {r["device"]: r["c"] for r in conn.execute(
+        "SELECT device, sum(cost_usd) c FROM usage_daily WHERE date >= ? GROUP BY device", (since_date,))}
+
+
+def usage_daily(conn, since: str | None = None, until: str | None = None, device: str | None = None) -> list[dict]:
+    q, a = "SELECT * FROM usage_daily WHERE 1=1", []
+    if since:
+        q += " AND date >= ?"; a.append(since)
+    if until:
+        q += " AND date <= ?"; a.append(until)
+    if device:
+        q += " AND device = ?"; a.append(device)
+    q += " ORDER BY date, device, source"
+    return [dict(r, models=json.loads(r["models"])) for r in conn.execute(q, a)]
+
+
+def account_series(conn, window: str = "week", since: str | None = None, account: str = "default") -> list[dict]:
+    q, a = "SELECT ts, used_pct, resets_at FROM account_windows WHERE account=? AND window=?", [account, window]
+    if since:
+        q += " AND ts >= ?"; a.append(since)
+    return [dict(r) for r in conn.execute(q + " ORDER BY ts", a)]
+
+
+def poll_runs(conn, since: str | None = None, account: str = "default", limit: int | None = None) -> list[dict]:
+    q, a = "SELECT * FROM poll_runs WHERE account=?", [account]
+    if since:
+        q += " AND ts >= ?"; a.append(since)
+    q += " ORDER BY ts"
+    rows = [dict(r, by_device=json.loads(r["by_device"]), errors=json.loads(r["errors"])) for r in conn.execute(q, a)]
+    return rows[-limit:] if limit else rows
+
+
+def latest_poll_run(conn, account: str = "default") -> dict | None:
+    r = conn.execute("SELECT * FROM poll_runs WHERE account=? ORDER BY ts DESC LIMIT 1", (account,)).fetchone()
+    return dict(r, by_device=json.loads(r["by_device"]), errors=json.loads(r["errors"])) if r else None

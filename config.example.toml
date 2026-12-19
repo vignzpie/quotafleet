@@ -1,0 +1,53 @@
+# usage-poller config. Copy to config.toml (or ~/.config/usage-poller/config.toml) and edit.
+
+[hub]
+db = "~/.local/share/usage-poller/usage.db"   # the one shared SQLite DB
+timezone = "America/New_York"                     # days are grouped in this timezone
+limit_usd = 1950                              # your weekly limit in API-equivalent $, or "auto" (calibrate from data)
+listen = "127.0.0.1:8787"                     # `usage-poller serve`
+# ingest_token = "change-me"                  # set to let remote devices push (or env USAGE_POLLER_TOKEN)
+
+# The account whose limits /usage shows. Poll it from ONE machine only.
+[account]
+id = "default"
+source = "hermes"                             # hermes | none
+hermes_bin = "~/.local/bin/hermes"
+
+# Devices the hub collects itself.
+[[devices]]
+id = "mac"
+name = "MacBook"
+  [[devices.sources]]
+  type = "claude_code"
+  dir = "~/.claude"
+  [[devices.sources]]
+  type = "hermes"
+  home = "~/.hermes"
+
+# A machine on your network: its logs are copied over with rsync, then read here.
+[[devices]]
+id = "pi"
+name = "Raspberry Pi"
+  [[devices.sources]]
+  type = "claude_code"
+  dir = "~/claude-logs/pi"
+  sync = { host = "user@raspberrypi.local", key = "~/.ssh/id_ed25519", remote_dir = ".claude/projects/" }
+
+# A machine that pushes its own numbers to the hub (`usage-poller push` on that machine).
+[[devices]]
+id = "work-laptop"
+name = "Work laptop"
+remote = true
+  [[devices.sources]]
+  type = "claude_code"
+  dir = "~/.claude"
+
+[alerts]
+thresholds = [50, 75, 90, 100]
+notify = ["stdout"]                            # stdout | macos | ntfy:<topic> | webhook:<url>
+forecast_warn_hours = 24
+
+# On a pushing device only:
+# [agent]
+# hub_url = "http://hub.local:8787"
+# device = "work-laptop"

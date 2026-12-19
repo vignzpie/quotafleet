@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "usage-poller"
+dynamic = ["version"]
+description = "Track Claude subscription usage across many devices in one SQLite DB"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+usage-poller = "usage_poller.cli:main"
+
+[tool.setuptools]
+packages = ["usage_poller", "usage_poller.sources"]
+
+[tool.setuptools.package-data]
+usage_poller = ["web/*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "usage_poller.__version__"}
