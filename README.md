@@ -252,4 +252,4 @@ it that way.
 
 ## License
 
-TBD.
+[MIT](LICENSE).
