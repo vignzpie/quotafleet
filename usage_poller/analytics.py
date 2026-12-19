@@ -347,9 +347,13 @@ def device_rows(conn, cfg, latest: dict | None, now: dt.datetime) -> list[dict]:
                     "week_usd": round(week_usd.get(d["id"], 0.0), 2),
                     "stale": ls is None or now - ls > dt.timedelta(minutes=DEVICE_STALE_MIN)})
         seen.add(d["id"])
-    for k in sorted(set(week_usd) - seen):   # e.g. imported from v0.1 history
-        out.append({"id": k, "name": k, "kind": "unregistered", "last_seen": None,
-                    "week_usd": round(week_usd[k], 2), "stale": True})
+    configured = {d.id: d for d in cfg.devices}
+    # Devices in the config that never reported, and ids only seen in usage rows (e.g. v0.1 imports).
+    for k in sorted((set(configured) | set(week_usd)) - seen):
+        c = configured.get(k)
+        out.append({"id": k, "name": c.name if c else k,
+                    "kind": ("pushed" if c.remote else "collected") if c else "unregistered",
+                    "last_seen": None, "week_usd": round(week_usd.get(k, 0.0), 2), "stale": True})
     return out
 
 
