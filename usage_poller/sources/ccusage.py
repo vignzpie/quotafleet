@@ -129,6 +129,7 @@ def ssh_command(spec: dict, remote_args: list[str], remote_env: dict | None = No
     """
     if not spec.get("host"):
         raise ValueError("ssh_ccusage needs a host")
+    check_host(spec["host"])
     prefix = spec.get("remote_cmd") or f"npx -y ccusage@{spec.get('version', CCUSAGE_VERSION)}"
     remote = prefix + " " + " ".join(shlex.quote(a) for a in remote_args)
     if remote_env:
@@ -141,6 +142,13 @@ def ssh_command(spec: dict, remote_args: list[str], remote_env: dict | None = No
     if spec.get("port"):
         cmd += ["-p", str(spec["port"])]
     return cmd + [spec["host"], remote]
+
+
+def check_host(host: str) -> str:
+    """Reject hosts that ssh/rsync would read as options (e.g. "-oProxyCommand=...")."""
+    if not host or host.startswith("-") or any(c.isspace() for c in host):
+        raise ValueError(f"invalid ssh host {host!r}")
+    return host
 
 
 def run_remote(spec: dict, remote_args: list[str], remote_env: dict | None = None, timeout: float = 180) -> str:

@@ -1,4 +1,4 @@
-"""Import the v0.1 data/snapshots.jsonl (written by legacy_poll.py) into the SQLite DB.
+"""Import the v0.1 data/snapshots.jsonl (written by contrib/legacy_poll.py) into the SQLite DB.
 
 Each line becomes one poll_runs row plus account_windows rows ("week", and "week_fable" when
 present). by_device is derived from the v0.1 "local" keys:

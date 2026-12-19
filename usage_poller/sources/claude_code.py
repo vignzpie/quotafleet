@@ -13,10 +13,11 @@ Options:
 from __future__ import annotations
 
 import os
+import shlex
 
 from ..config import expand
 from .base import Source, run
-from .ccusage import CCUSAGE_VERSION, ccusage_cmd, daily_args, parse_daily, run_remote  # noqa: F401 (re-exported)
+from .ccusage import CCUSAGE_VERSION, ccusage_cmd, check_host, daily_args, parse_daily, run_remote  # noqa: F401 (re-exported)
 
 
 class ClaudeCodeSource(Source):
@@ -32,8 +33,9 @@ class ClaudeCodeSource(Source):
             return None
         dest = os.path.join(self.dirs()[0], "projects") + "/"
         os.makedirs(dest, exist_ok=True)
-        ssh = "ssh -o BatchMode=yes -o ConnectTimeout=8" + (f" -i {expand(s['key'])}" if s.get("key") else "")
+        ssh = "ssh -o BatchMode=yes -o ConnectTimeout=8" + (f" -i {shlex.quote(expand(s['key']))}" if s.get("key") else "")
         try:
+            check_host(s.get("host", ""))
             run(["rsync", "-a", "--prune-empty-dirs", "--include=*/", "--include=*.jsonl", "--exclude=*",
                  "-e", ssh, f"{s['host']}:{s.get('remote_dir', '.claude/projects/')}", dest],
                 timeout=float(s.get("timeout_s", self.opts.get("sync_timeout_s", 300))))

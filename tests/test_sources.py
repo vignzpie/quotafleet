@@ -171,5 +171,16 @@ class CcusageAgentTest(unittest.TestCase):
         self.assertEqual(round(db.usage_by_device_since(conn, "2026-12-01")["mac"], 4), 0.8821)
 
 
+class HostValidationTest(unittest.TestCase):
+    def test_rejects_option_like_hosts(self):
+        from usage_poller.sources.ccusage import check_host, ssh_command
+        for bad in ["-oProxyCommand=touch /tmp/x", "", "a b"]:
+            with self.assertRaises(ValueError):
+                check_host(bad)
+        with self.assertRaises(ValueError):
+            ssh_command({"host": "-oProxyCommand=x"}, ["claude", "daily"])
+        self.assertEqual(check_host("user@pi.local"), "user@pi.local")
+
+
 if __name__ == "__main__":
     unittest.main()
