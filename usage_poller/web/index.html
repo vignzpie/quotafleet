@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Claude usage</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1>Claude usage</h1>
+    <span class="sub">all devices, one account</span>
+  </div>
+  <div class="controls">
+    <label id="account-picker" hidden>Account <select id="account"></select></label>
+    <span id="updated" class="muted" aria-live="polite"></span>
+    <button id="refresh" type="button" title="Refresh now">Refresh</button>
+  </div>
+</header>
+
+<div id="banner" class="banner" role="alert" hidden></div>
+
+<main>
+  <section class="card headline" id="headline" aria-labelledby="h-week">
+    <h2 id="h-week" class="visually-hidden">This week</h2>
+    <div class="gauge-wrap"><svg id="gauge" viewBox="0 0 200 120" role="img" aria-label="Weekly usage gauge"></svg></div>
+    <div class="headline-text">
+      <div class="big"><span id="pct">–</span><span class="unit">% of weekly limit</span></div>
+      <p id="forecast" class="forecast"></p>
+      <p id="reset" class="muted"></p>
+      <div class="split" id="split"></div>
+      <p id="limit-note" class="muted small"></p>
+    </div>
+  </section>
+
+  <section class="card wide" aria-labelledby="h-chart">
+    <div class="card-head">
+      <h2 id="h-chart">This week, by device</h2>
+      <div class="legend" id="week-legend"></div>
+    </div>
+    <div class="chart" id="week-chart"></div>
+  </section>
+
+  <section class="card" aria-labelledby="h-devices">
+    <h2 id="h-devices">Devices</h2>
+    <div id="devices"></div>
+  </section>
+
+  <section class="card" aria-labelledby="h-windows">
+    <h2 id="h-windows">Other limits</h2>
+    <div id="windows"></div>
+  </section>
+
+  <section class="card wide" aria-labelledby="h-daily">
+    <div class="card-head">
+      <h2 id="h-daily">Daily usage, last 30 days</h2>
+      <div class="legend" id="daily-legend"></div>
+    </div>
+    <div class="chart" id="daily-chart"></div>
+  </section>
+
+  <section class="card" aria-labelledby="h-weeks">
+    <h2 id="h-weeks">Past weeks</h2>
+    <div id="weeks"></div>
+  </section>
+
+  <section class="card" aria-labelledby="h-events">
+    <h2 id="h-events">Anomalies &amp; alerts</h2>
+    <div id="events"></div>
+  </section>
+</main>
+
+<div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+
+<footer class="muted small">
+  <span>“Other devices + web” = account % from Anthropic − known devices’ $ ÷ weekly limit.</span>
+  <span>Refreshes every 60 s.</span>
+</footer>
+</body>
+</html>
