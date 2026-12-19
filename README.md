@@ -180,13 +180,16 @@ min_interval_minutes = 60     # cooldown per kind for forecast and anomaly alert
 - **The ingest token** is the only secret that crosses machines. It authorizes writes for pushing
   devices — treat it like a password, send it over HTTPS or a private network, and rotate it by
   changing it in the hub's config and on each device. The hub only accepts rows for the device id
-  in the payload. `init` writes config files with mode `0600`.
+  in the payload, and never for a device the hub collects itself. `init` writes config files with mode `0600`.
 - **Binds to localhost by default** (`127.0.0.1:8787`). Expose it deliberately, ideally behind a
   VPN or reverse proxy with TLS, and set `read_token` if anyone else can reach it.
 - **Poll the account from one machine only.** Several pollers multiply requests and can trip
   rate limits.
 - **The OAuth usage endpoint is undocumented and rate-limited.** It can change or break without
   notice. usage-poller caches responses and backs off; keep the poll interval at 5 minutes or more.
+
+See [SECURITY.md](SECURITY.md) for the threat model, what is stored, how each token is handled,
+and how to report a vulnerability.
 
 ## Limitations
 

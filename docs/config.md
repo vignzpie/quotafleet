@@ -29,6 +29,7 @@ a pushing device just has an `[agent]` table and usually only its own `[[devices
 | `read_token` | unset | If set, every dashboard/API request except `/healthz` needs it (`Authorization: Bearer …`, or `?token=…` once, which sets a cookie). |
 | `max_devices` | `50` | At most this many devices may be created by pushes. Devices declared in `[[devices]]` with `remote = true` don't count. Further new device ids get HTTP 403. |
 | `accept_account_windows` | `false` | `true`: store `account_windows` that pushing devices send (`[agent] account = true`), for accounts configured here. Otherwise they're ignored, so a device can't fake the account %. |
+| `cookie_secure` | `false` | `true`: mark the dashboard cookie `Secure` even without `X-Forwarded-Proto: https` (set it when an HTTPS proxy fronts the hub). |
 | `device_tokens` | unset | Optional table `{ "<device id>" = "<token>" }`. A device token may push only as that device. Enables the ingest API even without `ingest_token`. |
 
 Pushes may only use device ids that are not collected by the hub itself: a `[[devices]]` entry

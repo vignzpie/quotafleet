@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import os
 import sqlite3
 import sys
+import urllib.parse
 
 from . import __version__
 
@@ -100,28 +102,42 @@ class Tools:
     def connect(self):
         path = self.cfg.db
         if path == ":memory:" or not os.path.exists(path):
-            raise ToolError(f"no database at {path}; run `usage-poller poll` first")
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+            # no path in the message: tool output goes to the model and may be shown or logged anywhere
+            raise ToolError("no usage database yet; run `usage-poller poll` first")
+        uri = "file:" + urllib.parse.quote(os.path.abspath(path)) + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
         return conn
 
     def account(self, args: dict) -> str:
         ids = [a.id for a in self.cfg.accounts]
-        acc = args.get("account") or (ids[0] if ids else "default")
+        acc = args.get("account")
+        if acc is None or acc == "":
+            acc = ids[0] if ids else "default"
         if not isinstance(acc, str) or (ids and acc not in ids):
-            raise ToolError(f"unknown account {acc!r}; configured: {', '.join(ids)}")
+            raise ToolError(f"unknown account {str(acc)[:64]!r}; configured: {', '.join(ids)}")
         return acc
 
     def call(self, name: str, args: dict, conn=None) -> dict:
         fn = getattr(self, "tool_" + name, None)
-        if fn is None or name not in {t["name"] for t in TOOLS}:
-            raise RpcError(INVALID_PARAMS, f"unknown tool {name!r}")
+        spec = next((t for t in TOOLS if t["name"] == name), None)
+        if fn is None or spec is None:
+            raise RpcError(INVALID_PARAMS, f"unknown tool {name[:64]!r}")
+        unknown = sorted(set(args) - set(spec["inputSchema"]["properties"]))
+        if unknown:
+            raise ToolError(f"unknown argument(s): {', '.join(str(u)[:40] for u in unknown[:5])}")
+        missing = [k for k in spec["inputSchema"].get("required", []) if k not in args]
+        if missing:
+            raise ToolError(f"missing argument(s): {', '.join(missing)}")
         own = conn is None
         conn = conn or self.connect()
         try:
             return fn(conn, args)
         except sqlite3.Error as e:
-            raise ToolError(f"database error: {e}") from None
+            print(f"usage-poller mcp: {name}: database error: {e}", file=sys.stderr)
+            raise ToolError(f"database error ({type(e).__name__}); is the database being migrated? "
+                            "try `usage-poller poll`") from None
         finally:
             if own:
                 conn.close()
@@ -198,7 +214,7 @@ class Tools:
     def tool_should_i_wait(self, conn, args):
         from . import analytics, db
         cost = args.get("estimated_cost_usd")
-        if isinstance(cost, bool) or not isinstance(cost, (int, float)) or cost < 0:
+        if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or not 0 <= cost <= 1e9:
             raise ToolError("estimated_cost_usd must be a non-negative number")
         acc = self.account(args)
         now = self.now()

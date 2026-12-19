@@ -2,6 +2,7 @@ import datetime as dt
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -172,7 +173,43 @@ class ToolsTest(Base):
         os.remove(self.db)
         err, d = self.call("get_usage_status")
         self.assertTrue(err)
-        self.assertIn("no database", d["error"])
+        self.assertIn("database", d["error"])
+        self.assertNotIn(self.dir, d["error"])  # no file paths in tool output
+
+    def test_argument_validation(self):
+        err, d = self.call("get_usage_status", acount="default")
+        self.assertTrue(err)
+        self.assertIn("unknown argument", d["error"])
+        for bad in [{"account": 5}, {"account": ["default"]}, {"account": "x" * 500}]:
+            err, d = self.call("get_device_usage", **bad)
+            self.assertTrue(err, bad)
+            self.assertLess(len(d["error"]), 200)
+        for bad in [float("inf"), 1e30]:
+            self.assertTrue(self.call("should_i_wait", estimated_cost_usd=bad)[0], bad)
+        for bad in [0, 105, "3", True, 2.5]:
+            self.assertTrue(self.call("get_usage_history", limit=bad)[0], bad)
+
+    def test_tools_are_read_only(self):
+        self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in mcp.TOOLS))
+        conn = mcp.Tools(cfg=self.cfg).connect()
+        try:
+            with self.assertRaises(Exception):
+                conn.execute("DELETE FROM poll_runs")
+        finally:
+            conn.close()
+
+    def test_internal_errors_do_not_leak(self):
+        from unittest import mock
+        with mock.patch("usage_poller.analytics.status", side_effect=RuntimeError(f"boom at {self.db}")), \
+                mock.patch("sys.stderr"):
+            r = self.rpc("tools/call", {"name": "get_usage_status", "arguments": {}})
+        self.assertEqual(r["error"]["message"], "internal error")
+        self.assertNotIn(self.dir, json.dumps(r))
+        with mock.patch("usage_poller.analytics.status", side_effect=sqlite3.OperationalError(f"x {self.db}")), \
+                mock.patch("sys.stderr"):
+            err, d = self.call("get_usage_status")
+        self.assertTrue(err)
+        self.assertNotIn(self.dir, d["error"])
 
     def test_read_only(self):
         before = os.path.getmtime(self.db), os.path.getsize(self.db)
