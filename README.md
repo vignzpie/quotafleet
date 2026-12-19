@@ -69,7 +69,10 @@ usage-poller install serve  # keep the dashboard running
 ```
 
 Other commands: `report` (human summary + forecast), `status` (JSON), `calibrate` (estimate your
-limit in $), `devices`, `uninstall <job>`. Add `--dry-run` to `install`/`uninstall` to see the
+limit in $), `devices`, `uninstall <job>`, `backfill [--days N] [--device ID]` (collect past days
+of usage; the first poll on an empty database does this for 90 days by itself), and `headroom`
+(prints the account with the most capacity left; exits 1 when every account is at 95% or more, so
+scripts can switch accounts). Add `--dry-run` to `install`/`uninstall` to see the
 exact files and commands first.
 
 ## Configuration
@@ -144,15 +147,18 @@ forecast, and the estimated limit. Also `/api/status`, `/api/runs`, `/api/daily`
 
 ## Alerts
 
-Each `poll` checks thresholds (default 50/75/90/100% — each fires once per week) and the forecast
-("you'll hit 100% in ~9 h"). Notify via `stdout`, `macos`, `ntfy:<topic>`, or `webhook:<url>`
-(Slack/Discord-compatible):
+Each `poll` checks thresholds (default 50/75/90/100% — each fires once per week; crossing several
+at once sends one message naming the highest), the forecast ("you'll hit 100% in ~9 h"), anomalies,
+and after each weekly reset sends a summary ("Last week: 87% (known 62%, other 25%)"). Notify via
+`stdout`, `macos`, `ntfy:<topic>`, or `webhook:<url>` (Slack/Discord-compatible):
 
 ```toml
 [alerts]
 thresholds = [75, 90, 100]
 notify = ["macos", "ntfy:my-claude-usage"]
 forecast_warn_hours = 12
+quiet_hours = "23:00-08:00"   # hold alerts overnight, send one summary after; >= 100% still goes out
+min_interval_minutes = 60     # cooldown per kind for forecast and anomaly alerts
 ```
 
 ## Privacy and security
