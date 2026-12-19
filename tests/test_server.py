@@ -82,8 +82,54 @@ class ServerTest(unittest.TestCase):
                 text = f.read()
             self.assertIsNone(re.search(r"(src|href)=\"https?://|url\(\s*['\"]?https?://|@import", text), name)
 
+    def test_security_headers_everywhere(self):
+        for path in ["/", "/static/app.js", "/api/status", "/healthz", "/metrics", "/api/nope"]:
+            st, h, _ = self.s.request("GET", path)
+            self.assertEqual(h.get("X-Content-Type-Options"), "nosniff", path)
+            self.assertEqual(h.get("X-Frame-Options"), "DENY", path)
+            self.assertEqual(h.get("Referrer-Policy"), "no-referrer", path)
+            self.assertIn("frame-ancestors 'none'", h.get("Content-Security-Policy", ""), path)
+        _, h, _ = self.s.request("GET", "/")
+        csp = h["Content-Security-Policy"]
+        self.assertIn("script-src 'self'", csp)
+        self.assertNotIn("unsafe-inline", csp)
+        self.assertNotIn("unsafe-eval", csp)
+
+    def test_page_has_no_inline_script_or_style(self):
+        with open(os.path.join(server.WEB_DIR, "index.html"), encoding="utf-8") as f:
+            html = f.read()
+        self.assertIsNone(re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html))
+        self.assertNotIn("<style", html)
+        self.assertIsNone(re.search(r"\sstyle=|\son[a-z]+=", html))
+
+    def test_dashboard_js_never_uses_html_sinks(self):
+        with open(os.path.join(server.WEB_DIR, "app.js"), encoding="utf-8") as f:
+            js = f.read()
+        for sink in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"]:
+            self.assertNotIn(sink, js, sink)
+        self.assertIsNone(re.search(r"setAttribute\(\s*[\"'](on|style|src|xlink)", js))
+        hrefs = re.findall(r"setAttribute\(\s*[\"']href[\"'],\s*([^)]*)", js)
+        self.assertTrue(all(h.startswith('"data:image/svg+xml,"') for h in hrefs), hrefs)  # favicon only
+
+    def test_get_with_body_closes_connection(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.s.port, timeout=10)
+        try:
+            c.request("GET", "/healthz", body=b"GET /api/devices HTTP/1.1\r\n\r\n",
+                      headers={"Content-Length": "30"})
+            r = c.getresponse()
+            r.read()
+            self.assertEqual(r.getheader("Connection"), "close")
+        finally:
+            c.close()
+
+    def test_request_timeout_set(self):
+        self.assertTrue(0 < server.Handler.timeout <= 60)
+
     def test_path_traversal_blocked(self):
-        for p in ["/static/../server.py", "/static/%2e%2e/server.py", "/static/..%2fserver.py",
+        for p in ["/static/..%5cserver.py", "/static/%5c..%5cserver.py", "/static/..\\server.py",
+                  "/static/.%2e/server.py", "/static/%2e%2e%2f%2e%2e%2fREADME.md", "/static/./app.js",
+                  "/static/%252e%252e/server.py", "/static/.hidden", "//static/../server.py", "/static/a//app.js",
+"/static/../server.py", "/static/%2e%2e/server.py", "/static/..%2fserver.py",
                   "/static/%2e%2e%2f%2e%2e%2fpyproject.toml", "/static//etc/passwd", "/static/%2fetc%2fpasswd",
                   "/static/../../tests/test_server.py", "/static/", "/static/nope.js", "/static/a%00.js"]:
             st, _, body = self.s.request("GET", p)
@@ -404,6 +450,48 @@ class ReadTokenTest(unittest.TestCase):
         self.assertIn("HttpOnly", cookie)
         self.assertEqual(self.s.request("GET", "/static/app.js", headers={"Cookie": cookie.split(";")[0]})[0], 200)
         self.assertEqual(self.s.request("GET", "/api/status?token=wrong")[0], 401)
+
+    def test_cookie_flags_and_token_never_echoed(self):
+        st, h, body = self.s.request("GET", f"/api/config?token={READ}")
+        self.assertEqual(st, 200)
+        cookie = h["Set-Cookie"]
+        for flag in ("HttpOnly", "SameSite=Strict", "Path=/"):
+            self.assertIn(flag, cookie)
+        self.assertNotIn("Secure", cookie)  # plain http: a Secure cookie would never come back
+        self.assertNotIn(READ, cookie)
+        self.assertNotIn(READ.encode(), body)
+        _, h, _ = self.s.request("GET", f"/?token={READ}", headers={"X-Forwarded-Proto": "https"})
+        self.assertIn("; Secure", h["Set-Cookie"])
+        # the raw token is not a valid cookie, and the cookie is not a valid Bearer token
+        self.assertEqual(self.s.request("GET", "/api/status", headers={"Cookie": f"{server.COOKIE}={READ}"})[0], 401)
+        val = server.cookie_value(READ)
+        self.assertEqual(self.s.request("GET", "/api/status", headers={"Authorization": f"Bearer {val}"})[0], 401)
+        self.assertEqual(self.s.request("GET", "/api/status", headers={"Cookie": f"{server.COOKIE}={val}"})[0], 200)
+
+    def test_token_redacted_from_log(self):
+        import io
+        from unittest import mock
+        h = server.Handler.__new__(server.Handler)
+        h.client_address = ("127.0.0.1", 1)
+        buf = io.StringIO()
+        with mock.patch.object(server.sys, "stderr", buf):
+            h.log_message('"%s" %s %s', f"GET /?a=1&token={READ}&b=2 HTTP/1.1", "200", "-")
+        self.assertNotIn(READ, buf.getvalue())
+        self.assertIn("token=[redacted]&b=2", buf.getvalue())
+
+
+class BindWarningTest(unittest.TestCase):
+    def test_warns_on_all_interfaces_without_read_token(self):
+        cfg = server.demo_config(":memory:")
+        self.assertEqual(server.bind_warnings(cfg, "127.0.0.1"), [])
+        self.assertEqual(server.bind_warnings(cfg, "::1"), [])
+        self.assertTrue(server.bind_warnings(cfg, "0.0.0.0"))
+        self.assertTrue(server.bind_warnings(cfg, "::"))
+        self.assertEqual(server.bind_warnings(server.demo_config(":memory:", read_token="x"), "0.0.0.0"), [])
+
+    def test_default_listen_is_loopback(self):
+        from usage_poller import config
+        self.assertTrue(config.load(data={}).listen.startswith("127.0.0.1:"))
 
 
 class StatusFallbackTest(unittest.TestCase):

@@ -17,7 +17,10 @@ Endpoints
   POST /api/ingest          device push (only when an ingest token is configured; else 404)
 
 If [hub] read_token is set, every GET except /healthz needs it: `Authorization: Bearer <t>`, `?token=<t>`
-(which also sets an HttpOnly cookie so the dashboard's own requests work), or that cookie.
+(which also sets an HttpOnly, SameSite=Strict cookie so the dashboard's own requests work), or that cookie.
+The cookie holds an HMAC derived from the token, never the token itself. POST /api/ingest only accepts
+the ingest token in the Authorization header (never a cookie or ?token=), so it can't be triggered cross-site.
+Every response carries nosniff, X-Frame-Options DENY, Referrer-Policy no-referrer and a CSP.
 Every request opens its own SQLite connection, so the threaded server never shares one.
 """
 from __future__ import annotations
@@ -31,6 +34,7 @@ import math
 import mimetypes
 import os
 import random
+import re
 import sqlite3
 import sys
 import tempfile
@@ -45,6 +49,11 @@ MAX_BODY = 1024 * 1024          # ingest body limit (bytes)
 MAX_POINTS = 2000               # /api/runs downsampling target
 STALE_HOURS = 6                 # fallback "stale" threshold when analytics doesn't provide one
 COOKIE = "usage_poller_token"
+REQUEST_TIMEOUT_S = 30          # per-connection socket timeout: a stalled client can't pin a thread forever
+PAGE_CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
+            "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+API_CSP = "default-src 'none'; frame-ancestors 'none'"
+_TOKEN_IN_URL = re.compile(r"([?&]token=)[^&\s]*", re.I)
 WINDOW_LABELS = {"week": "Weekly (all models)", "week_fable": "Weekly · Fable", "week_opus": "Weekly · Opus",
                  "week_sonnet": "Weekly · Sonnet", "five_hour": "5-hour session", "extra_usage": "Extra usage"}
 
@@ -372,19 +381,23 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     cfg = None              # set by make_server()
     quiet = False
+    timeout = REQUEST_TIMEOUT_S
 
     # ----- plumbing
     def log_message(self, fmt, *args):
-        if not self.quiet:
-            sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+        if not self.quiet:  # request lines may carry ?token=...: never write it to the log
+            msg = _TOKEN_IN_URL.sub(r"\1[redacted]", fmt % args)
+            sys.stderr.write("%s - %s\n" % (self.address_string(), msg))
 
     def _send(self, status: int, body: bytes, ctype: str, headers: dict | None = None):
+        h = {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
+             "Content-Security-Policy": API_CSP, "Cross-Origin-Resource-Policy": "same-origin", **(headers or {})}
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
-        for k, v in (headers or {}).items():
+        if self.close_connection:
+            h.setdefault("Connection", "close")
+        for k, v in h.items():
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
@@ -403,6 +416,9 @@ class Handler(BaseHTTPRequestHandler):
             return auth[7:].strip()
         if query.get("token"):
             return query["token"][0]
+        return None
+
+    def _cookie_value(self) -> str | None:
         cookie = http.cookies.SimpleCookie()
         try:
             cookie.load(self.headers.get("Cookie") or "")
@@ -410,9 +426,27 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return cookie[COOKIE].value if COOKIE in cookie else None
 
+    def _read_ok(self, query: dict, read_token: str) -> bool:
+        given = self._token_from_request(query)
+        if given is not None:
+            return self._token_ok(given, read_token)
+        return self._token_ok(self._cookie_value(), cookie_value(read_token))
+
+    def _set_cookie(self, read_token: str) -> str:
+        """Session cookie for the dashboard's own requests. Secure when the request came over https
+        (a TLS-terminating proxy sets X-Forwarded-Proto) or [hub] cookie_secure = true; plain-http
+        LAN setups would never send a Secure cookie back."""
+        hub = (self.cfg.raw or {}).get("hub") or {}
+        secure = hub.get("cookie_secure") is True or (
+            (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower() == "https")
+        return (f"{COOKIE}={cookie_value(read_token)}; Path=/; HttpOnly; SameSite=Strict"
+                + ("; Secure" if secure else ""))
+
     @staticmethod
     def _token_ok(given: str | None, expected: str) -> bool:
-        return given is not None and hmac.compare_digest(given.encode(), expected.encode())
+        if given is None:
+            return False
+        return hmac.compare_digest(given.encode("utf-8", "surrogateescape"), expected.encode("utf-8", "surrogateescape"))
 
     # ----- dispatch
     def do_HEAD(self):
@@ -423,16 +457,17 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(url.query)
         path = url.path
         extra_headers = {}
+        if self.headers.get("Transfer-Encoding") or (self.headers.get("Content-Length") or "0").strip() not in ("", "0"):
+            self.close_connection = True  # GETs have no body: don't parse a leftover one as the next request
         try:
             if path == "/healthz":
                 return self._json(200, {"ok": True, "version": __version__, "time": _iso(_now())})
             read_token = ((self.cfg.raw or {}).get("hub") or {}).get("read_token")
             if read_token:
-                given = self._token_from_request(query)
-                if not self._token_ok(given, str(read_token)):
+                if not self._read_ok(query, str(read_token)):
                     return self._json(401, {"error": "unauthorized"}, {"WWW-Authenticate": 'Bearer realm="usage-poller"'})
                 if query.get("token"):  # let the dashboard's follow-up requests authenticate via cookie
-                    extra_headers["Set-Cookie"] = f"{COOKIE}={given}; Path=/; HttpOnly; SameSite=Strict"
+                    extra_headers["Set-Cookie"] = self._set_cookie(str(read_token))
             if path in ("/", "/index.html"):
                 return self._static("index.html", extra_headers)
             if path.startswith("/static/"):
@@ -484,7 +519,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _static(self, rel: str, headers: dict):
         rel = unquote(rel)
-        if "\x00" in rel or rel.startswith(("/", "\\")):
+        parts = rel.replace("\\", "/").split("/")
+        if "\x00" in rel or "\\" in rel or rel.startswith("/") or any(p in ("", ".", "..") or p.startswith(".")
+                                                                     for p in parts):
             raise HTTPError(404, "not found")
         root = os.path.realpath(WEB_DIR)
         full = os.path.realpath(os.path.join(root, rel))
@@ -497,8 +534,7 @@ class Handler(BaseHTTPRequestHandler):
             ctype += "; charset=utf-8"
         h = {"Cache-Control": "no-cache", **headers}
         if full.endswith(".html"):
-            h["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' data:; style-src 'self'; "
-                                            "script-src 'self'; connect-src 'self'; frame-ancestors 'none'")
+            h["Content-Security-Policy"] = PAGE_CSP
         self._send(200, body, ctype, h)
 
     def _ingest_auth(self) -> tuple[bool, str | None]:
@@ -559,6 +595,12 @@ class Handler(BaseHTTPRequestHandler):
     def _bearer(self) -> str | None:
         auth = self.headers.get("Authorization") or ""
         return auth[7:].strip() if auth[:7].lower() == "bearer " else None
+
+
+def cookie_value(read_token: str) -> str:
+    """What the session cookie holds: derived from the read token, so the token itself is never echoed
+    back in a response, and a leaked cookie can't be replayed as a Bearer token."""
+    return hmac.new(read_token.encode(), b"usage-poller dashboard cookie v1", "sha256").hexdigest()
 
 
 def _reject_constant(name: str):
@@ -663,6 +705,17 @@ def make_server(cfg, host: str = "127.0.0.1", port: int = 8787, quiet: bool = Fa
     return srv
 
 
+def bind_warnings(cfg, host: str) -> list[str]:
+    """Warnings for listening beyond localhost without protection."""
+    if host in ("127.0.0.1", "localhost", "::1") or host.startswith("127."):
+        return []
+    out = []
+    if not ((cfg.raw or {}).get("hub") or {}).get("read_token"):
+        out.append(f"listening on {host} without [hub] read_token: anyone who can reach this port can read "
+                   "your usage data. Set read_token, or bind to 127.0.0.1 behind a reverse proxy / VPN.")
+    return out
+
+
 def serve(cfg, host: str | None = None, port: int | None = None) -> None:
     if host is None or port is None:
         h, _, p = cfg.listen.rpartition(":")
@@ -671,7 +724,9 @@ def serve(cfg, host: str | None = None, port: int | None = None) -> None:
     srv = make_server(cfg, host, port)
     shown = f"[{host}]" if ":" in host else host
     print(f"usage-poller dashboard: http://{shown}:{srv.server_address[1]}/", flush=True)
-    if cfg.ingest_token:
+    for w in bind_warnings(cfg, host):
+        print(f"WARNING: {w}", file=sys.stderr, flush=True)
+    if cfg.ingest_token or ingest.device_tokens(cfg):
         print("ingest API enabled: POST /api/ingest", flush=True)
     try:
         srv.serve_forever()

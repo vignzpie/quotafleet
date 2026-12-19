@@ -8,6 +8,13 @@ const REFRESH_MS = 60_000;
 const SVGNS = "http://www.w3.org/2000/svg";
 const PALETTE = 8;
 const TOKEN = new URLSearchParams(location.search).get("token");
+// The server answered ?token= with an HttpOnly session cookie, so drop the token from the address bar
+// (history, bookmarks, screenshots). TOKEN is still sent as a Bearer header from this page.
+if (TOKEN && window.history && history.replaceState) {
+  const u = new URL(location.href);
+  u.searchParams.delete("token");
+  history.replaceState(null, "", u.pathname + u.search + u.hash);
+}
 
 const state = {
   config: null,
