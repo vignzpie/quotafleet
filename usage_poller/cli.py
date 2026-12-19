@@ -98,6 +98,11 @@ def cmd_init(a):
     return setup.init(a.path, yes=a.yes, force=a.force, hub=a.hub, agent_url=a.agent)
 
 
+def cmd_statusline(a):
+    from . import statusline
+    return statusline.run(a.config)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="usage-poller", description="Track Claude subscription usage across devices.")
     p.add_argument("--config", help="path to config.toml")
@@ -139,6 +144,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--hub", action="store_true", help="this machine is the hub: generate an ingest token")
     s.add_argument("--agent", metavar="HUB_URL", help="this machine pushes to the hub at HUB_URL")
     s.set_defaults(fn=cmd_init)
+    s = sub.add_parser("statusline", help="Claude Code status line: record rate_limits from stdin, print one line")
+    s.set_defaults(fn=cmd_statusline)
     return p
 
 
