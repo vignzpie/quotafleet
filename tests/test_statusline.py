@@ -12,7 +12,10 @@ import unittest
 from usage_poller import account, config, db, statusline
 from usage_poller.config import AccountCfg
 
-from .helpers import add_run
+try:
+    from tests.helpers import add_run
+except ImportError:  # run from inside tests/
+    from helpers import add_run
 
 UTC = dt.timezone.utc
 NOW = dt.datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
