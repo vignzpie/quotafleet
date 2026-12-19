@@ -142,6 +142,26 @@ def cmd_statusline(a):
     return statusline.run(a.config)
 
 
+def cmd_export(a):
+    from . import export
+    cfg = _cfg(a)
+    try:
+        with _db(cfg) as conn:
+            text = export.export(conn, cfg, what=a.what, fmt=a.format, since=a.since, account=a.account)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
+    export.write(text, a.out)
+    return 0
+
+
+def version_text() -> str:
+    import platform
+    import sqlite3
+    return (f"usage-poller {__version__} (Python {platform.python_version()}, SQLite {sqlite3.sqlite_version}, "
+            f"{platform.system() or sys.platform})")
+
+
 def cmd_mcp(a):
     from . import mcp
     return mcp.serve(a.config)
@@ -150,7 +170,7 @@ def cmd_mcp(a):
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="usage-poller", description="Track Claude subscription usage across devices.")
     p.add_argument("--config", help="path to config.toml")
-    p.add_argument("--version", action="version", version=__version__)
+    p.add_argument("--version", action="version", version=version_text())
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("poll", help="fetch account %%, collect devices, store one snapshot")
     s.add_argument("--json", action="store_true")
@@ -198,6 +218,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_init)
     s = sub.add_parser("statusline", help="Claude Code status line: record rate_limits from stdin, print one line")
     s.set_defaults(fn=cmd_statusline)
+    s = sub.add_parser("export", help="write daily usage, polls, weeks or account windows as CSV/JSON")
+    s.add_argument("--what", choices=["daily", "runs", "weeks", "account"],
+                   help="which table (default daily; not used with --format artifact)")
+    s.add_argument("--format", choices=["csv", "json", "jsonl", "artifact"], default="csv",
+                   help="artifact: {rows, meta} with the latest poll per day, for dashboards (default %(default)s)")
+    s.add_argument("--since", metavar="DATE", help="YYYY-MM-DD or e.g. 30d")
+    s.add_argument("--account", metavar="ID", help="only this account (artifact: default the first)")
+    s.add_argument("--out", "-o", metavar="FILE", help="write here instead of stdout")
+    s.set_defaults(fn=cmd_export)
     s = sub.add_parser("mcp", help="read-only MCP server over stdio (for `claude mcp add`)")
     s.set_defaults(fn=cmd_mcp)
     return p
