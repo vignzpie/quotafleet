@@ -297,6 +297,49 @@ class ServerTest(unittest.TestCase):
         # server still alive afterwards
         self.assertEqual(self.s.get_json("/healthz")[0], 200)
 
+    def _raw(self, data: bytes) -> bytes:
+        """Send raw bytes (for framing tests http.client won't produce) and return the response."""
+        import socket
+        with socket.create_connection(("127.0.0.1", self.s.port), timeout=10) as sock:
+            sock.sendall(data)
+            out = b""
+            while True:
+                b = sock.recv(65536)
+                if not b:
+                    return out
+                out += b
+
+    def test_ingest_chunked_and_missing_length_rejected(self):
+        body = json.dumps(self._payload("chunky")).encode()
+        chunked = (b"POST /api/ingest HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + INGEST.encode() +
+                   b"\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" +
+                   f"{len(body):x}".encode() + b"\r\n" + body + b"\r\n0\r\n\r\n")
+        self.assertIn(b" 411 ", self._raw(chunked).split(b"\r\n")[0])
+        smuggle = chunked.replace(b"Transfer-Encoding", b"Content-Length: 5\r\nTransfer-Encoding")
+        self.assertIn(b" 411 ", self._raw(smuggle).split(b"\r\n")[0])
+        nolen = (b"POST /api/ingest HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + INGEST.encode() +
+                 b"\r\nConnection: close\r\n\r\n" + body)
+        self.assertIn(b" 411 ", self._raw(nolen).split(b"\r\n")[0])
+        dup = nolen.replace(b"Connection", f"Content-Length: {len(body)}\r\nContent-Length: 1\r\nConnection".encode())
+        self.assertIn(b" 411 ", self._raw(dup).split(b"\r\n")[0])
+        _, _, rows = self.s.get_json("/api/daily?device=chunky")
+        self.assertEqual(rows, [])
+
+    def test_ingest_rejects_nan_and_collected_devices(self):
+        body = json.dumps(self._payload("nanny")).replace("3.5", "NaN").encode()
+        self.assertEqual(self._post(body)[0], 400)
+        st, _, body = self._post(json.dumps(self._payload("laptop")).encode())  # demo: collected by the hub
+        self.assertEqual(st, 403, body)
+        self.assertEqual(self._post(json.dumps(self._payload("work-laptop")).encode())[0], 200)  # remote = true
+
+    def test_ingest_ignores_cookie_and_query_auth(self):
+        body = json.dumps(self._payload("csrf")).encode()
+        st, _, _ = self.s.request("POST", "/api/ingest", body=body,
+                                  headers={"Cookie": f"{server.COOKIE}={INGEST}", "Content-Type": "text/plain"})
+        self.assertEqual(st, 401)
+        st, _, _ = self.s.request("POST", f"/api/ingest?token={INGEST}", body=body)
+        self.assertEqual(st, 401)
+
     def test_unknown_routes(self):
         self.assertEqual(self.s.request("GET", "/api/nope")[0], 404)
         self.assertEqual(self.s.request("POST", "/api/status", body=b"{}")[0], 404)
@@ -313,6 +356,27 @@ class NoIngestTokenTest(unittest.TestCase):
     def test_ingest_disabled_is_404(self):
         st, _, _ = self.s.request("POST", "/api/ingest", body=b"{}", headers={"Authorization": "Bearer x"})
         self.assertEqual(st, 404)
+
+
+class DeviceTokenTest(unittest.TestCase):
+    def setUp(self):
+        os.environ.pop("USAGE_POLLER_TOKEN", None)
+        self.s = _Srv(device_tokens={"work-laptop": "wl-token", "desktop": "dt-token"})
+
+    def tearDown(self):
+        self.s.close()
+
+    def post(self, dev, token):
+        body = json.dumps({"version": 1, "device": {"id": dev},
+                           "usage_daily": [{"source": "codex", "date": "2026-12-18", "cost_usd": 1.0}]}).encode()
+        return self.s.request("POST", "/api/ingest", body=body,
+                              headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})[0]
+
+    def test_device_token_only_pushes_as_its_device(self):
+        self.assertEqual(self.post("work-laptop", "wl-token"), 200)
+        self.assertEqual(self.post("desktop", "wl-token"), 403)
+        self.assertEqual(self.post("desktop", "dt-token"), 200)
+        self.assertEqual(self.post("desktop", "nope"), 401)
 
 
 class ReadTokenTest(unittest.TestCase):

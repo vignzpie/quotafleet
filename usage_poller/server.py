@@ -457,7 +457,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlsplit(self.path).path
         try:
-            if path != "/api/ingest" or not self.cfg.ingest_token:
+            if path != "/api/ingest" or not (self.cfg.ingest_token or ingest.device_tokens(self.cfg)):
                 self.close_connection = True
                 return self._error(404, "not found")
             return self._ingest()
@@ -501,35 +501,68 @@ class Handler(BaseHTTPRequestHandler):
                                             "script-src 'self'; connect-src 'self'; frame-ancestors 'none'")
         self._send(200, body, ctype, h)
 
+    def _ingest_auth(self) -> tuple[bool, str | None]:
+        """(authorized, bound device id). The shared ingest token may push as any remote device;
+        a [hub.device_tokens] token only as its own device. Only the Authorization header counts:
+        cookies and ?token= are never accepted for writes, so a browser can't be tricked into a push."""
+        given = self._bearer()
+        if not given:
+            return False, None
+        ok = False
+        if self.cfg.ingest_token and self._token_ok(given, str(self.cfg.ingest_token)):
+            ok = True
+        bound = None
+        for dev_id, tok in ingest.device_tokens(self.cfg).items():
+            if self._token_ok(given, tok):   # check every entry: no early exit on a match
+                bound = bound or dev_id
+        return ok or bound is not None, (None if ok else bound)
+
+    def _read_body(self, limit: int) -> bytes:
+        if self.headers.get("Transfer-Encoding"):
+            raise HTTPError(411, "chunked bodies are not accepted; send Content-Length")
+        cl = (self.headers.get("Content-Length") or "").strip()
+        if not cl.isdigit() or len(self.headers.get_all("Content-Length") or []) != 1:
+            raise HTTPError(411, "Content-Length required")
+        length = int(cl)
+        if length > limit:
+            raise HTTPError(413, f"body too large (max {limit} bytes)")
+        chunks, got = [], 0
+        while got < length:
+            b = self.rfile.read(min(65536, length - got))
+            if not b:
+                raise HTTPError(400, "body shorter than Content-Length")
+            chunks.append(b)
+            got += len(b)
+        return b"".join(chunks)
+
     def _ingest(self):
         self.close_connection = True  # never try to reuse a connection whose body we may not have read
-        if not self._token_ok(self._bearer(), str(self.cfg.ingest_token)):
+        authorized, bound = self._ingest_auth()
+        if not authorized:
             return self._json(401, {"error": "unauthorized"}, {"WWW-Authenticate": 'Bearer realm="usage-poller"'})
+        raw = self._read_body(MAX_BODY)
         try:
-            length = int(self.headers.get("Content-Length", ""))
-        except ValueError:
-            raise HTTPError(400, "Content-Length required")
-        if length < 0:
-            raise HTTPError(400, "bad Content-Length")
-        if length > MAX_BODY:
-            raise HTTPError(413, f"body too large (max {MAX_BODY} bytes)")
-        raw = self.rfile.read(length)
-        try:
-            payload = json.loads(raw)
-        except (ValueError, UnicodeDecodeError):
+            payload = json.loads(raw, parse_constant=_reject_constant)
+        except (ValueError, UnicodeDecodeError, RecursionError):
             raise HTTPError(400, "body is not valid JSON")
         if not isinstance(payload, dict):
             raise HTTPError(400, "payload must be a JSON object")
         with self._conn() as conn:
             try:
-                result = ingest.apply_payload(conn, payload)
+                result = ingest.apply_payload(conn, payload, self.cfg, bound_device=bound)
+            except ingest.Rejected as e:
+                raise HTTPError(403, str(e))
             except (ValueError, KeyError, TypeError) as e:
-                raise HTTPError(400, f"bad payload: {e}")
+                raise HTTPError(400, f"bad payload: {str(e)[:200]}")
         return self._json(200, {"ok": True, **result})
 
     def _bearer(self) -> str | None:
         auth = self.headers.get("Authorization") or ""
         return auth[7:].strip() if auth[:7].lower() == "bearer " else None
+
+
+def _reject_constant(name: str):
+    raise ValueError(f"{name} is not allowed")
 
 
 def _q(query: dict, key: str, default=None):
@@ -615,7 +648,7 @@ def api_config(h, conn, q):
     """Non-secret settings the dashboard needs (never the tokens)."""
     return {"version": __version__, "timezone": h.cfg.timezone, "accounts": [a.id for a in h.cfg.accounts],
             "devices": [{"id": d.id, "name": d.name, "remote": d.remote} for d in h.cfg.devices],
-            "window_labels": WINDOW_LABELS, "ingest_enabled": bool(h.cfg.ingest_token)}
+            "window_labels": WINDOW_LABELS, "ingest_enabled": bool(h.cfg.ingest_token or ingest.device_tokens(h.cfg))}
 
 
 API_GET = {"/api/status": api_status, "/api/runs": api_runs, "/api/daily": api_daily, "/api/account": api_account,
