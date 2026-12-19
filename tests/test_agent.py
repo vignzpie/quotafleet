@@ -234,6 +234,68 @@ class AgentTest(unittest.TestCase):
             r = agent.push(cfg)
         self.assertTrue(any("plain http" in w for w in r["warnings"]))
 
+    def test_hub_url_validation_and_http_warning(self):
+        self.assertEqual(agent.check_hub_url("https://hub.example:8787/")[0], "https://hub.example:8787/api/ingest")
+        self.assertEqual(agent.check_hub_url("https://hub.example/")[1], [])
+        for local in ["http://127.0.0.1:8787", "http://localhost:8787", "http://[::1]:8787", "http://127.0.0.2"]:
+            self.assertEqual(agent.check_hub_url(local)[1], [], local)
+        for remote in ["http://hub.local:8787", "http://localhost.evil.example", "http://10.0.0.2:8787",
+                       "http://evil.example/x"]:
+            self.assertTrue(agent.check_hub_url(remote)[1], remote)
+        for bad in ["file:///etc/passwd", "ftp://hub", "hub.local:8787", "http://", "http://u:p@hub/",
+                    "http://hub/?a=://127.0.0.1"]:
+            with self.assertRaises(ValueError, msg=bad):
+                agent.check_hub_url(bad)
+
+    def test_tls_verified_and_no_redirect_in_opener(self):
+        https = [h for h in agent._opener.handlers if isinstance(h, agent.urllib.request.HTTPSHandler)]
+        self.assertTrue(https)
+        ctx = https[0]._context
+        self.assertEqual(ctx.verify_mode, agent.ssl.CERT_REQUIRED)
+        self.assertTrue(ctx.check_hostname)
+        self.assertTrue(any(isinstance(h, agent._NoRedirect) for h in agent._opener.handlers))
+
+    def test_redirect_response_is_not_followed_with_token(self):
+        import http.server
+        import threading
+        hits = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                hits.append((self.path, self.headers.get("Authorization")))
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                self.send_response(307 if self.path == "/api/ingest" else 200)
+                self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with self.assertRaises(agent.PushError) as cm:
+                agent._post(f"http://127.0.0.1:{srv.server_address[1]}/api/ingest", "tok-123", b"{}")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(cm.exception.status, 307)
+        self.assertEqual([p for p, _ in hits], ["/api/ingest"])
+
+    def test_spool_files_are_private(self):
+        path = agent._spool_write(agent.spool_dir(), {"version": 1})
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(agent.spool_dir()).st_mode & 0o777, 0o700)
+
+    def test_account_fetch_gets_cfg(self):
+        with mock.patch("usage_poller.account.fetch", return_value=[]) as fetch, \
+                mock.patch.object(agent, "_urlopen", self.ok_open):
+            cfg = make_cfg(account=True)
+            agent.push(cfg)
+        self.assertIs(fetch.call_args[0][1], cfg)
+
     def test_redirects_not_followed(self):
         h = agent._NoRedirect()
         self.assertIsNone(h.redirect_request(None, None, 302, "", {}, "http://elsewhere/"))

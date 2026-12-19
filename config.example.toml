@@ -6,6 +6,9 @@ timezone = "America/New_York"                     # days are grouped in this tim
 limit_usd = 1950                              # your weekly limit in API-equivalent $, or "auto" (calibrate from data)
 listen = "127.0.0.1:8787"                     # `usage-poller serve`
 # ingest_token = "change-me"                  # set to let remote devices push (or env USAGE_POLLER_TOKEN)
+# read_token = "..."                          # require a token for the dashboard/API (do set it on 0.0.0.0)
+# max_devices = 50                            # cap on devices created by pushes
+# accept_account_windows = false              # true: store account windows sent by `[agent] account = true`
 
 # The account whose limits /usage shows. Poll it from ONE machine only.
 [account]

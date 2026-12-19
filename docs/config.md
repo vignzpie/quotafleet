@@ -27,6 +27,14 @@ a pushing device just has an `[agent]` table and usually only its own `[[devices
 | `ingest_token` | unset | Enables `POST /api/ingest` for pushing devices. Without it the endpoint returns 404. Env fallback: `USAGE_POLLER_TOKEN`. |
 | `week_reset` | unset | When no reset time is known yet (no account polled), past weeks in the history are cut at this local weekday and time, e.g. `"thu 00:30"`. Unset: ISO weeks (Monday 00:00). Once Anthropic's `resets_at` is known it is used instead. |
 | `read_token` | unset | If set, every dashboard/API request except `/healthz` needs it (`Authorization: Bearer …`, or `?token=…` once, which sets a cookie). |
+| `max_devices` | `50` | At most this many devices may be created by pushes. Devices declared in `[[devices]]` with `remote = true` don't count. Further new device ids get HTTP 403. |
+| `accept_account_windows` | `false` | `true`: store `account_windows` that pushing devices send (`[agent] account = true`), for accounts configured here. Otherwise they're ignored, so a device can't fake the account %. |
+| `cookie_secure` | `false` | `true`: mark the dashboard cookie `Secure` even without `X-Forwarded-Proto: https` (set it when an HTTPS proxy fronts the hub). |
+| `device_tokens` | unset | Optional table `{ "<device id>" = "<token>" }`. A device token may push only as that device. Enables the ingest API even without `ingest_token`. |
+
+Pushes may only use device ids that are not collected by the hub itself: a `[[devices]]` entry
+without `remote = true` (or a device the hub has collected) can't be written by a push. See
+[SECURITY.md](../SECURITY.md).
 
 ## `[account]` (or `[[accounts]]`)
 
@@ -134,7 +142,7 @@ Besides these, the first poll after a weekly reset sends a summary of the week t
 | `hub_url` | required | e.g. `"http://hub.local:8787"`. `/api/ingest` is appended. Use https or a private network (LAN, VPN): the token is sent with every push. |
 | `device` | required | The `[[devices]]` id in this file to collect and push. |
 | `days` | `35` | How many days to re-send each time. Rows are upserted on the hub, so overlap is harmless and late-arriving logs get picked up. |
-| `account` | `false` | `true`: also fetch `[account]` here and send its windows (for when this device, not the hub, is the one polling the account). |
+| `account` | `false` | `true`: also fetch `[account]` here and send its windows (for when this device, not the hub, is the one polling the account). The hub stores them only with `[hub] accept_account_windows = true`. |
 | `token` | `[hub].ingest_token`, then `$USAGE_POLLER_TOKEN` | The hub's ingest token. |
 
 If the hub can't be reached, the payload is kept in `~/.local/state/usage-poller/spool/`
