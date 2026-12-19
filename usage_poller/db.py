@@ -7,6 +7,7 @@ Tables
   account_windows    every fetch of Anthropic's account-wide limit windows
   poll_runs          what each poll concluded (account %, local %, other devices %)
   settings           key/value (e.g. calibrated limit, last alert sent)
+  alerts             notifications sent (key is unique per account, used to dedupe)
 """
 from __future__ import annotations
 
@@ -66,6 +67,15 @@ CREATE INDEX IF NOT EXISTS poll_runs_ts ON poll_runs (account, ts);
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS alerts (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  account TEXT NOT NULL DEFAULT 'default',
+  kind TEXT NOT NULL,
+  key TEXT NOT NULL,
+  message TEXT NOT NULL,
+  UNIQUE (account, key)
 );
 """
 
