@@ -6,17 +6,34 @@ build-backend = "setuptools.build_meta"
 name = "usage-poller"
 dynamic = ["version"]
 description = "Track Claude subscription usage across many devices in one SQLite DB"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
+keywords = ["claude", "claude-code", "usage", "quota", "ccusage", "sqlite", "dashboard"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Monitoring",
+]
 
 [project.scripts]
 usage-poller = "usage_poller.cli:main"
 
 [tool.setuptools]
 packages = ["usage_poller", "usage_poller.sources"]
+include-package-data = false
 
 [tool.setuptools.package-data]
-usage_poller = ["web/*"]
+usage_poller = ["web/*.html", "web/*.js", "web/*.css"]
 
 [tool.setuptools.dynamic]
 version = {attr = "usage_poller.__version__"}
