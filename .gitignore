@@ -1,0 +1,9 @@
+node_modules/
+data/
+config.json
+config.toml
+__pycache__/
+*.pyc
+.venv/
+*.db
+*.db-*

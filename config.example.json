@@ -1,0 +1,21 @@
+{
+  "limit_usd": 1950,
+  "timezone": "America/New_York",
+  "hermes_bin": "~/.local/bin/hermes",
+  "hermes_home": "~/.hermes",
+  "devices": [
+    {
+      "name": "mac",
+      "claude_dir": "~/.claude"
+    },
+    {
+      "name": "pi",
+      "claude_dir": "~/claude-logs/pi",
+      "sync": {
+        "host": "user@raspberrypi.local",
+        "key": "~/.ssh/id_ed25519",
+        "remote_dir": ".claude/projects/"
+      }
+    }
+  ]
+}
