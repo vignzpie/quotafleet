@@ -1,36 +1,208 @@
 # usage-poller
 
-Shows how much of your Claude weekly limit your **other devices + the web** used.
+Track your Claude subscription's weekly limit across every machine you use — and see how much
+of it went to **other devices and the web**, the part no local tool can see.
 
-Copy `config.example.json` to `config.json` and edit it. Every 5 minutes it saves one line to `data/snapshots.jsonl`:
-- **account %**, from `hermes usage --json` (the same numbers as `/usage`)
-- **local $**, from Claude Code on this Mac and the Pi (via ccusage, with the Pi's logs copied over by rsync) plus every Hermes profile
-- **other devices + web** = account % − local $ ÷ limit ($1,950, set in `config.json`)
+Python 3.11+, standard library only. One SQLite file on one machine (the *hub*).
 
-## Use it
+## Why
 
-```bash
-python3 poll.py report
+Anthropic shows one number for the whole account: *"you've used 62% of this week."* Local tools
+like [ccusage](https://github.com/ryoppippi/ccusage) show what *this* machine spent, in
+API-equivalent dollars. Neither tells you where the rest went.
+
+usage-poller puts both in one place:
+
+```
+other devices + web  =  account-wide weekly %  −  known local usage ($) ÷ weekly limit ($)
 ```
 
-To refresh the dashboard, run `python3 poll.py export`, then ask Claude to upload `data/account.json`.
+Every few minutes it reads the account % and collects usage from every device it knows about.
+Whatever is left over is the claude.ai web/desktop/mobile apps and any machine you haven't added.
+Over time it also estimates your real weekly limit in dollars, forecasts when you'll hit it, and
+alerts you before you do.
 
-## On and off
+## How it works
 
-It runs from `~/Library/LaunchAgents/local.usage-poller.plist`. To stop it:
-
-```bash
-launchctl bootout gui/$(id -u)/local.usage-poller
+```
+                        ┌──────────────────────────┐
+                        │        Anthropic         │
+                        │  account-wide limits (%) │
+                        └────────────▲─────────────┘
+                                     │ poll (ONE machine only)
+  collected devices                  │
+ ┌──────────────────┐        ┌───────┴──────────────────────┐        pushing devices
+ │ this machine     │ local  │             HUB              │  HTTPS  ┌──────────────────┐
+ │ ~/.claude logs   ├───────►│  usage-poller poll  (timer)  │◄────────┤ work laptop      │
+ └──────────────────┘ files  │  usage-poller serve (:8787)  │  POST   │ usage-poller push│
+ ┌──────────────────┐        │                              │ /api/   └──────────────────┘
+ │ home server / Pi │ rsync  │  usage.db (SQLite)           │ ingest  ┌──────────────────┐
+ │                  ├───────►│   devices · usage_daily ·    │◄────────┤ cloud VM         │
+ └──────────────────┘ or ssh │   account_windows · runs     │ Bearer  │ usage-poller push│
+                             └───────┬──────────────────────┘ token   └──────────────────┘
+                                     │
+                            dashboard · JSON API · /metrics · alerts
 ```
 
-To start it again:
+- **Collected devices**: the hub reads their logs itself — local folders, logs copied with rsync
+  over ssh, or ccusage run remotely over ssh.
+- **Pushing devices** (agent mode): run `usage-poller push` on a timer and send their daily rows to
+  the hub's ingest API. Good for laptops that come and go, or machines the hub can't ssh into.
+- **The account** is polled by one machine (normally the hub) through
+  Hermes or Claude Code's existing login.
+
+Only aggregated numbers move: per device, per source, per day — cost, tokens, sessions, cost per
+model. Never prompts, never transcripts, never credentials.
+
+## Quick start
 
 ```bash
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.usage-poller.plist
+git clone <this repo> usage-poller && cd usage-poller
+pip install -e .            # or run everything as `python -m usage_poller ...`
+npm ci                      # optional: pins ccusage locally (otherwise `npx` is used)
+
+usage-poller init           # detects ~/.claude, ~/.hermes, ~/.codex; writes ~/.config/usage-poller/config.toml
+usage-poller poll           # one snapshot: account %, local %, other devices + web
+usage-poller serve          # dashboard on http://127.0.0.1:8787
+usage-poller install poll   # every 5 minutes, in the background (launchd / systemd --user)
+usage-poller install serve  # keep the dashboard running
 ```
 
-## Limits
-- The account % comes in whole points, so 1 point ≈ $19.50.
-- The $1,950 limit is a guess. `report` estimates it once there's enough data.
-- Hermes costs are counted when a session *starts*.
-- The first 30 minutes after the Thursday 00:30 reset count toward the previous week.
+Other commands: `report` (human summary + forecast), `status` (JSON), `calibrate` (estimate your
+limit in $), `devices`, `uninstall <job>`. Add `--dry-run` to `install`/`uninstall` to see the
+exact files and commands first.
+
+## Configuration
+
+One TOML file. `usage-poller init` writes a working one; [`config.example.toml`](config.example.toml)
+shows every option, and **[docs/config.md](docs/config.md)** is the full reference.
+
+```toml
+[hub]
+timezone = "Europe/Berlin"
+limit_usd = "auto"            # or your weekly limit in API-equivalent $
+
+[account]
+source = "hermes"             # hermes | oauth | none
+
+[[devices]]
+id = "laptop"
+  [[devices.sources]]
+  type = "claude_code"
+  dir = "~/.claude"
+```
+
+## Multi-device setups
+
+**rsync (collected).** The hub copies a machine's Claude Code logs over ssh, then reads them
+locally. Only needs ssh access and rsync on both ends.
+
+```toml
+[[devices]]
+id = "pi"
+  [[devices.sources]]
+  type = "claude_code"
+  dir = "~/claude-logs/pi"
+  sync = { host = "user@raspberrypi.local", key = "~/.ssh/id_ed25519" }
+```
+
+**ssh (collected).** Run ccusage *on* the remote machine and read its JSON back; nothing is copied.
+Needs node there.
+
+```toml
+  [[devices.sources]]
+  type = "claude_code"
+  ssh_ccusage = { host = "me@build-server" }
+```
+
+**push (agent mode).** For machines the hub can't reach. On the hub:
+
+```bash
+usage-poller init --hub       # generates [hub] ingest_token
+# set listen = "0.0.0.0:8787" (or put it behind a reverse proxy / VPN)
+# add  [[devices]] id = "work-laptop", remote = true
+```
+
+On the device:
+
+```bash
+usage-poller init --agent https://hub.example.net:8787
+# paste the hub's token into [agent] token
+usage-poller push             # test
+usage-poller install push     # every 5 minutes
+```
+
+If the hub is down, pushes are spooled locally and sent next time. Each push re-sends the last
+35 days; rows are upserted, so nothing is double-counted.
+
+## Dashboard
+
+`usage-poller serve` serves a single-page dashboard and a read-only JSON API from the same port:
+current account % vs. local %, "other devices + web", per-device breakdown, the week's history,
+forecast, and the estimated limit. Also `/api/status`, `/api/runs`, `/api/daily`, `/api/devices`,
+`/api/weeks`, Prometheus `/metrics`, and `/healthz`. Set `[hub] read_token` to require a token.
+
+## Alerts
+
+Each `poll` checks thresholds (default 50/75/90/100% — each fires once per week) and the forecast
+("you'll hit 100% in ~9 h"). Notify via `stdout`, `macos`, `ntfy:<topic>`, or `webhook:<url>`
+(Slack/Discord-compatible):
+
+```toml
+[alerts]
+thresholds = [75, 90, 100]
+notify = ["macos", "ntfy:my-claude-usage"]
+forecast_warn_hours = 12
+```
+
+## Privacy and security
+
+- **Tokens never leave the device they're on.** Account polling uses Hermes or reads Claude
+  Code's login read-only; the token is used only for the request to Anthropic, never stored in
+  the database, never refreshed by usage-poller, and never pushed.
+- **The ingest token** is the only secret that crosses machines. It authorizes writes for pushing
+  devices — treat it like a password, send it over HTTPS or a private network, and rotate it by
+  changing it in the hub's config and on each device. The hub only accepts rows for the device id
+  in the payload. `init` writes config files with mode `0600`.
+- **Binds to localhost by default** (`127.0.0.1:8787`). Expose it deliberately, ideally behind a
+  VPN or reverse proxy with TLS, and set `read_token` if anyone else can reach it.
+- **Poll the account from one machine only.** Several pollers multiply requests and can trip
+  rate limits.
+- **The OAuth usage endpoint is undocumented and rate-limited.** It can change or break without
+  notice. usage-poller caches responses and backs off; keep the poll interval at 5 minutes or more.
+
+## Limitations
+
+- Account % comes in whole points, so resolution is ~1% of your limit (≈ $20 on a $1,950 limit).
+- Dollar figures are API-equivalent estimates from ccusage/Hermes, not what Anthropic meters
+  internally; the limit estimate (`calibrate`) needs a few days of data to settle.
+- Hermes sessions are counted on the day they *start*.
+- "Other devices + web" also absorbs anything misattributed — pricing gaps, logs that haven't
+  synced yet, a device that's offline.
+- Usage near the weekly reset can land in either week.
+- Background jobs: macOS (launchd) and Linux (systemd --user). Elsewhere, use cron.
+
+## Migrating from v0.1
+
+v0.1 wrote `data/snapshots.jsonl`. Import it into the new database once:
+
+```bash
+usage-poller init
+usage-poller import-legacy data/snapshots.jsonl
+```
+
+Then install the new job (`usage-poller install poll`) and stop the old one you set up by hand.
+The new jobs use the `io.github.usage-poller.*` label, so they never collide with an existing job.
+
+## Development
+
+```bash
+python -m unittest discover -s tests
+```
+
+CI runs the suite on Linux and macOS with Python 3.11–3.13. Standard library only — please keep
+it that way.
+
+## License
+
+TBD.

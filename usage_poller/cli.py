@@ -76,20 +76,26 @@ def cmd_serve(a):
 
 def cmd_push(a):
     from . import agent
-    print(json.dumps(agent.push(_cfg(a)), indent=1))
-    return 0
+    r = agent.push(_cfg(a))
+    print(json.dumps(r, indent=1))
+    return 0 if r.get("ok") else 1
 
 
 def cmd_install(a):
     from . import service
-    print(service.install(_cfg(a), a.what, a.interval))
+    print(service.install(_cfg(a), a.what, a.interval, dry_run=a.dry_run))
     return 0
 
 
 def cmd_uninstall(a):
     from . import service
-    print(service.uninstall(_cfg(a), a.what))
+    print(service.uninstall(_cfg(a), a.what, dry_run=a.dry_run))
     return 0
+
+
+def cmd_init(a):
+    from . import setup
+    return setup.init(a.path, yes=a.yes, force=a.force, hub=a.hub, agent_url=a.agent)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -120,10 +126,19 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("install", help="install a background job")
     s.add_argument("what", choices=["poll", "serve", "push"])
     s.add_argument("--interval", type=int, default=300)
+    s.add_argument("--dry-run", action="store_true", help="print the files and commands, change nothing")
     s.set_defaults(fn=cmd_install)
     s = sub.add_parser("uninstall", help="remove a background job")
     s.add_argument("what", choices=["poll", "serve", "push"])
+    s.add_argument("--dry-run", action="store_true", help="print the commands, change nothing")
     s.set_defaults(fn=cmd_uninstall)
+    s = sub.add_parser("init", help="write a starter config for this machine")
+    s.add_argument("--path", help="where to write (default ~/.config/usage-poller/config.toml)")
+    s.add_argument("--yes", "-y", action="store_true", help="accept detected defaults, ask nothing")
+    s.add_argument("--force", action="store_true", help="overwrite an existing file")
+    s.add_argument("--hub", action="store_true", help="this machine is the hub: generate an ingest token")
+    s.add_argument("--agent", metavar="HUB_URL", help="this machine pushes to the hub at HUB_URL")
+    s.set_defaults(fn=cmd_init)
     return p
 
 

@@ -76,7 +76,10 @@ forecast_warn_hours = 24
 # early_reset_points = 20       # account % drop before resets_at
 # anomaly_lookback_hours = 24
 
-# On a pushing device only:
+# On a pushing device only (`usage-poller push`, or `usage-poller install push`):
 # [agent]
 # hub_url = "http://hub.local:8787"
-# device = "work-laptop"
+# device = "work-laptop"                      # its [[devices]] entry (remote = true) in this file
+# days = 35                                   # re-send this many days each push (rows are upserted)
+# account = false                             # true: also poll [account] here and send its windows
+# token = "..."                               # the hub's ingest_token (or env USAGE_POLLER_TOKEN)
