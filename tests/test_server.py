@@ -147,7 +147,8 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(len(devs), len(server.DEMO_DEVICES))
         st, _, weeks = self.s.get_json("/api/weeks")
         self.assertEqual(st, 200)
-        self.assertEqual(len(weeks), 3)  # current + 2 past weeks
+        polled = [w for w in weeks if w.get("polls")]
+        self.assertEqual(len(polled), 3)  # current + 2 past weeks; older seeded usage shows as local-only weeks
         self.assertEqual(weeks[0]["resets_at"], self.s.seed["resets_at"])
         for k in ["week_start", "resets_at", "final_account_pct", "local_usd", "local_pct", "other_pct"]:
             self.assertIn(k, weeks[0])

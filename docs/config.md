@@ -25,6 +25,7 @@ a pushing device just has an `[agent]` table and usually only its own `[[devices
 | `default_limit_usd` | `1950` (or `limit_usd` if numeric) | Used while `limit_usd = "auto"` has no estimate yet. |
 | `listen` | `"127.0.0.1:8787"` | Address for `usage-poller serve`. Use `0.0.0.0:8787` (or a reverse proxy) only if other machines must reach it. |
 | `ingest_token` | unset | Enables `POST /api/ingest` for pushing devices. Without it the endpoint returns 404. Env fallback: `USAGE_POLLER_TOKEN`. |
+| `week_reset` | unset | When no reset time is known yet (no account polled), past weeks in the history are cut at this local weekday and time, e.g. `"thu 00:30"`. Unset: ISO weeks (Monday 00:00). Once Anthropic's `resets_at` is known it is used instead. |
 | `read_token` | unset | If set, every dashboard/API request except `/healthz` needs it (`Authorization: Bearer …`, or `?token=…` once, which sets a cookie). |
 
 ## `[account]` (or `[[accounts]]`)
@@ -108,6 +109,11 @@ Any other coding agent ccusage understands (Codex, OpenCode, Gemini, Amp, Copilo
 | `thresholds` | `[50, 75, 90, 100]` | Account-% levels; each alerts once per weekly reset. |
 | `notify` | `["stdout"]` | Any of: `stdout`, `macos` (Notification Center), `ntfy:<topic>` (ntfy.sh), `ntfy:<https url>` (self-hosted), `webhook:<url>` (POSTs JSON with `text` and `content`, so Slack and Discord both work). |
 | `forecast_warn_hours` | `24` | Alert when the forecast says you'll reach 100% within this many hours. |
+| `quiet_hours` | unset | Local-time range like `"23:00-08:00"` (may wrap midnight). Alerts are logged but held, then sent as one summary on the first poll after it ends. Thresholds of 100% or more are sent anyway. |
+| `min_interval_minutes` | `60` | Cooldown per alert kind (forecast, early reset, drain spike, stale device): another alert of the same kind within this many minutes waits for a later poll. `0` disables it. |
+
+Besides these, the first poll after a weekly reset sends a summary of the week that ended
+(`Last week: 87% (known 62%, other 25%)`), once.
 
 ## `[analytics]` (optional tuning)
 

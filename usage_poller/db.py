@@ -8,6 +8,11 @@ Tables
   poll_runs          what each poll concluded (account %, local %, other devices %)
   settings           key/value (e.g. calibrated limit, last alert sent)
   alerts             notifications sent (key is unique per account, used to dedupe)
+
+Schema versions (PRAGMA user_version). SCHEMA creates the latest tables; MIGRATIONS[v] brings a
+database from v-1 to v. Every step is idempotent, so re-running one is harmless.
+  1  initial tables
+  2  indexes on usage_daily(date) and alerts(account, kind, ts); drop "(covered by ...)" placeholders
 """
 from __future__ import annotations
 
@@ -18,7 +23,7 @@ from typing import Iterable
 
 from .models import AccountWindow, PollRun, UsageDay
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS devices (
@@ -79,24 +84,42 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 """
 
+MIGRATIONS: dict[int, str] = {
+    2: """
+CREATE INDEX IF NOT EXISTS usage_daily_date ON usage_daily (date, device);
+CREATE INDEX IF NOT EXISTS alerts_kind_ts ON alerts (account, kind, ts);
+DELETE FROM alerts WHERE message LIKE '(covered by %';
+""",
+}
+
 
 def connect(path: str) -> sqlite3.Connection:
     if path != ":memory:":
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     conn = sqlite3.connect(path, timeout=30)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL") if path != ":memory:" else None
-    conn.execute("PRAGMA foreign_keys=ON")
-    migrate(conn)
+    try:
+        if path != ":memory:":
+            conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        migrate(conn)
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
-def migrate(conn: sqlite3.Connection) -> None:
+def migrate(conn: sqlite3.Connection) -> int:
+    """Create missing tables, then apply every migration newer than the DB's user_version.
+    Returns the resulting version."""
     conn.executescript(SCHEMA)
     (v,) = conn.execute("PRAGMA user_version").fetchone()
-    if v < SCHEMA_VERSION:
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    conn.commit()
+    for step in range(v + 1, SCHEMA_VERSION + 1):
+        if step in MIGRATIONS:
+            conn.executescript(MIGRATIONS[step])
+        conn.execute(f"PRAGMA user_version={step}")
+        conn.commit()
+    return max(v, SCHEMA_VERSION)
 
 
 # ---------- writes ----------
@@ -164,6 +187,18 @@ def usage_by_device_since(conn, since_date: str) -> dict[str, float]:
     """device -> total cost from since_date (inclusive, local date) onward."""
     return {r["device"]: r["c"] for r in conn.execute(
         "SELECT device, sum(cost_usd) c FROM usage_daily WHERE date >= ? GROUP BY device", (since_date,))}
+
+
+def has_usage(conn) -> bool:
+    return conn.execute("SELECT 1 FROM usage_daily LIMIT 1").fetchone() is not None
+
+
+def usage_by_date_device(conn, since: str | None = None) -> list[tuple[str, str, float]]:
+    """(date, device, cost) totals per local date and device, oldest first."""
+    q, a = "SELECT date, device, sum(cost_usd) c FROM usage_daily", []
+    if since:
+        q += " WHERE date >= ?"; a.append(since)
+    return [(r["date"], r["device"], r["c"]) for r in conn.execute(q + " GROUP BY date, device ORDER BY date", a)]
 
 
 def usage_daily(conn, since: str | None = None, until: str | None = None, device: str | None = None) -> list[dict]:

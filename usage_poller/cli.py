@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from contextlib import closing
 
 from . import __version__, analytics, config, db, poller
 
@@ -12,11 +13,16 @@ def _cfg(a):
     return config.load(a.config)
 
 
+def _db(cfg):
+    """Connection that `with` closes (sqlite3's own context manager only commits)."""
+    return closing(db.connect(cfg.db))
+
+
 def cmd_poll(a):
     cfg = _cfg(a)
-    conn = db.connect(cfg.db)
-    runs = poller.poll(cfg, conn, collect=not a.no_collect)
-    analytics.check_alerts(conn, cfg, runs)   # notifiers (incl. "stdout") print/send the messages
+    with _db(cfg) as conn:
+        runs = poller.poll(cfg, conn, collect=not a.no_collect)
+        analytics.check_alerts(conn, cfg, runs)   # notifiers (incl. "stdout") print/send the messages
     if a.json:
         print(json.dumps([r.to_dict() for r in runs], indent=1))
     else:
@@ -30,40 +36,73 @@ def cmd_poll(a):
 
 def cmd_status(a):
     cfg = _cfg(a)
-    conn = db.connect(cfg.db)
-    out = {acc.id: analytics.status(conn, cfg, acc.id) for acc in cfg.accounts}
+    with _db(cfg) as conn:
+        out = {acc.id: analytics.status(conn, cfg, acc.id) for acc in cfg.accounts}
     print(json.dumps(out, indent=1, default=str))
     return 0
 
 
 def cmd_report(a):
     cfg = _cfg(a)
-    conn = db.connect(cfg.db)
-    for acc in cfg.accounts:
-        print(analytics.report_text(conn, cfg, acc.id))
+    with _db(cfg) as conn:
+        for acc in cfg.accounts:
+            print(analytics.report_text(conn, cfg, acc.id))
     return 0
 
 
 def cmd_calibrate(a):
     cfg = _cfg(a)
-    conn = db.connect(cfg.db)
-    print(json.dumps({acc.id: analytics.calibrate(conn, cfg, acc.id) for acc in cfg.accounts}, indent=1))
+    with _db(cfg) as conn:
+        print(json.dumps({acc.id: analytics.calibrate(conn, cfg, acc.id) for acc in cfg.accounts}, indent=1))
     return 0
 
 
 def cmd_import_legacy(a):
     from . import legacy
     cfg = _cfg(a)
-    print(json.dumps(legacy.import_jsonl(db.connect(cfg.db), a.path), indent=1))
+    with _db(cfg) as conn:
+        print(json.dumps(legacy.import_jsonl(conn, a.path, cfg=cfg), indent=1))
     return 0
 
 
 def cmd_devices(a):
     cfg = _cfg(a)
-    conn = db.connect(cfg.db)
-    for d in db.devices(conn):
+    with _db(cfg) as conn:
+        devs = db.devices(conn)
+    for d in devs:
         print(f"{d['id']:<12} {d['name']:<20} {d['kind']:<10} last seen {d['last_seen'] or 'never'}")
     return 0
+
+
+def cmd_backfill(a):
+    cfg = _cfg(a)
+    with _db(cfg) as conn:
+        try:
+            r = poller.backfill(cfg, conn, days=a.days, device_ids=a.device or None)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
+    print(json.dumps(r, indent=1))
+    return 0
+
+
+def cmd_headroom(a):
+    cfg = _cfg(a)
+    with _db(cfg) as conn:
+        rows = analytics.headroom(conn, cfg)
+    known = [r for r in rows if r["used_pct"] is not None]
+    full = bool(known) and all(r["used_pct"] >= analytics.HEADROOM_FULL_PCT for r in known)
+    if a.json:
+        print(json.dumps(rows, indent=1))
+    elif not known:
+        print("no account usage known yet; run: usage-poller poll")
+    else:
+        b = known[0]
+        extra = [f"resets {analytics._fmt(b['resets_at'], cfg)}" if b["resets_at"] else None,
+                 None if b["projected_pct_at_reset"] is None else f"projected {b['projected_pct_at_reset']:.0f}% at reset",
+                 None if b["hours_to_100"] is None else f"100% in {b['hours_to_100']:.1f} h"]
+        print(f"{b['account']}\t{b['used_pct']:.0f}% used" + "".join(f", {x}" for x in extra if x))
+    return 1 if full else 0
 
 
 def cmd_serve(a):
@@ -126,6 +165,14 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("import-legacy", help="import v0.1 data/snapshots.jsonl")
     s.add_argument("path")
     s.set_defaults(fn=cmd_import_legacy)
+    s = sub.add_parser("backfill", help="collect past days of usage for hub-collected devices")
+    s.add_argument("--days", type=int, default=poller.BACKFILL_DAYS, help="how far back (default %(default)s)")
+    s.add_argument("--device", action="append", metavar="ID", help="only this device (repeatable)")
+    s.set_defaults(fn=cmd_backfill)
+    s = sub.add_parser("headroom", help="print the account with the most capacity left "
+                                        f"(exit 1 if all are >= {analytics.HEADROOM_FULL_PCT:g}%%)")
+    s.add_argument("--json", action="store_true", help="every account, most headroom first")
+    s.set_defaults(fn=cmd_headroom)
     s = sub.add_parser("devices", help="list known devices")
     s.set_defaults(fn=cmd_devices)
     s = sub.add_parser("serve", help="run the dashboard + API (+ ingest if a token is set)")

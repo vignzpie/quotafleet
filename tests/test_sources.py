@@ -164,6 +164,7 @@ class CcusageAgentTest(unittest.TestCase):
     def test_poller_stores_rows(self):
         c = cfg([{"id": "mac", "sources": [{"type": "ccusage_agent", "agent": "codex"}]}])
         conn = db.connect(":memory:")
+        self.addCleanup(conn.close)
         with mock.patch("subprocess.run", return_value=done(fixture("ccusage_codex_daily.json"))):
             warns = poller.collect_devices(c, conn, "2026-12-01")
         self.assertEqual(warns, [])

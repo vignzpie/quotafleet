@@ -2,7 +2,7 @@ import datetime as dt
 import unittest
 from unittest import mock
 
-from usage_poller import analytics, db
+from usage_poller import analytics, config, db
 
 try:
     from tests.helpers import RESET, T0, add_run, make_cfg, series
@@ -262,9 +262,11 @@ class AlertsTest(unittest.TestCase):
         self.assertTrue(any("crossed 90%" in m for m in msgs))
         st = analytics.status(self.conn, self.cfg, now=T0)
         self.assertTrue(any("crossed 90%" in a["message"] for a in st["alerts"]))
-        # 50 and 75 were crossed at the same time: logged as covered, not sent
+        # 50 and 75 were crossed at the same time: one message, no "(covered by ...)" placeholders
         sent = [c.args[1] for c in self.send.call_args_list]
         self.assertEqual(len([m for m in sent if "crossed" in m]), 1)
+        self.assertFalse([a for a in st["alerts"] if "covered" in a["message"]])
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM alerts WHERE kind='threshold'").fetchone()[0], 1)
         self.assertEqual(self.send.call_args_list[0].kwargs["pct"], 95.0)
 
 
@@ -277,7 +279,7 @@ class StatusWeeksReportTest(unittest.TestCase):
     def test_status_shape_empty(self):
         st = analytics.status(self.conn, self.cfg, now=T0)
         self.assertEqual(set(st), {"account", "now", "latest", "limit_usd", "limit_source", "forecast", "calibration",
-                                   "windows", "devices", "anomalies", "alerts"})
+                                   "windows", "devices", "anomalies", "alerts", "headroom"})
         self.assertIsNone(st["latest"])
         self.assertEqual(st["limit_source"], "default")
         self.assertEqual(st["limit_usd"], 1950.0)
@@ -338,6 +340,91 @@ class StatusWeeksReportTest(unittest.TestCase):
                   "other_pct", "by_device", "polls"):
             self.assertIn(k, ws[0])
         self.assertEqual(len(analytics.weeks(self.conn, self.cfg, limit=1)), 1)
+
+    def test_weeks_local_only_from_known_reset(self):
+        from usage_poller.models import UsageDay
+        series(self.conn, T0, 60, [5.0, 6.0], [1, 2])      # current week (reset Dec 17 19:00), polled
+        db.upsert_usage(self.conn, [
+            UsageDay("laptop", "claude_code", "2026-12-12", 10.0),   # week ending Dec 17: covered by polls
+            UsageDay("laptop", "claude_code", "2026-12-09", 30.0),   # week Dec 3..10
+            UsageDay("pi", "claude_code", "2026-12-03", 15.0),
+            UsageDay("laptop", "claude_code", "2026-11-26", 7.0),    # week Nov 26..Dec 3
+        ])
+        ws = analytics.weeks(self.conn, self.cfg)
+        self.assertEqual([w["resets_at"] for w in ws],
+                         [RESET.isoformat(), "2026-12-10T19:00:00+00:00", "2026-12-03T19:00:00+00:00"])
+        self.assertEqual([w["polls"] for w in ws], [2, 0, 0])
+        self.assertFalse(ws[0]["local_only"])
+        w = ws[1]
+        self.assertTrue(w["local_only"])
+        self.assertEqual(w["week_start"], "2026-12-03T19:00:00+00:00")
+        self.assertEqual((w["final_account_pct"], w["other_pct"], w["peak_account_pct"]), (None, None, None))
+        self.assertEqual((w["local_usd"], w["by_device"]), (45.0, {"laptop": 30.0, "pi": 15.0}))
+        self.assertEqual(w["local_pct"], round(100 * 45 / 1950, 1))
+        self.assertEqual(ws[2]["local_usd"], 7.0)
+        self.assertEqual(len(analytics.weeks(self.conn, self.cfg, limit=2)), 2)
+
+    def test_weeks_reset_from_account_windows_only(self):
+        from usage_poller.models import AccountWindow, UsageDay
+        db.insert_account_windows(self.conn, [AccountWindow(T0.isoformat(), "week", 5, RESET.isoformat())])
+        db.upsert_usage(self.conn, [UsageDay("laptop", "claude_code", "2026-12-09", 3.0)])
+        ws = analytics.weeks(self.conn, self.cfg)
+        self.assertEqual([(w["week_start"], w["resets_at"]) for w in ws],
+                         [("2026-12-03T19:00:00+00:00", "2026-12-10T19:00:00+00:00")])
+
+    def test_weeks_configured_reset_and_iso_fallback(self):
+        from usage_poller.models import UsageDay
+        db.upsert_usage(self.conn, [UsageDay("laptop", "claude_code", "2026-12-09", 3.0),    # a Wednesday
+                                    UsageDay("laptop", "claude_code", "2026-12-10", 4.0)])   # a Thursday
+        cfg = make_cfg()
+        cfg.timezone = "America/New_York"
+        cfg.raw["hub"]["week_reset"] = "thu 00:30"
+        ws = analytics.weeks(self.conn, cfg)
+        self.assertEqual([(w["week_start"], w["local_usd"]) for w in ws],
+                         [("2026-12-10T05:30:00+00:00", 4.0), ("2026-12-03T05:30:00+00:00", 3.0)])
+        self.assertEqual(ws[0]["resets_at"], "2026-12-17T05:30:00+00:00")
+        del cfg.raw["hub"]["week_reset"]
+        ws = analytics.weeks(self.conn, cfg)        # ISO week: Monday Dec 7 00:00 New York
+        self.assertEqual([(w["week_start"], w["local_usd"]) for w in ws], [("2026-12-07T05:00:00+00:00", 7.0)])
+        with self.assertRaises(ValueError):
+            analytics.parse_week_reset("someday 10:00")
+
+
+class HeadroomTest(unittest.TestCase):
+    def setUp(self):
+        self.conn = db.connect(":memory:")
+        self.addCleanup(self.conn.close)
+        self.cfg = config.load(data={"hub": {"db": ":memory:", "limit_usd": 1000},
+                                     "accounts": [{"id": "a", "source": "none"}, {"id": "b", "source": "none"},
+                                                  {"id": "c", "source": "none"}, {"id": "d", "source": "none"}],
+                                     "alerts": {"notify": []}})
+
+    def test_all_accounts_sorted_by_headroom(self):
+        series(self.conn, T0, 10, [float(60 + i // 3) for i in range(40)], account="a")   # busy, ~2 pts/h
+        last = series(self.conn, T0, 10, [20.0] * 40, account="b")
+        add_run(self.conn, T0 - dt.timedelta(days=10), 99.0, resets=T0 - dt.timedelta(days=8), account="c")
+        hr = analytics.headroom(self.conn, self.cfg, now=last)
+        self.assertEqual([h["account"] for h in hr], ["c", "b", "a", "d"])
+        c, b, a, d = hr
+        self.assertEqual(c["used_pct"], 0.0)                                  # its week has reset since
+        self.assertGreater(analytics.parse(c["resets_at"]), last)
+        self.assertEqual((b["used_pct"], b["hours_to_100"]), (20.0, None))
+        self.assertLess(b["projected_pct_at_reset"], 100)
+        self.assertEqual(a["used_pct"], 73.0)
+        self.assertIsNotNone(a["hours_to_100"])
+        self.assertEqual(d, {"account": "d", "used_pct": None, "resets_at": None, "hours_to_100": None,
+                             "projected_pct_at_reset": None})
+        for k in ("account", "used_pct", "resets_at", "hours_to_100", "projected_pct_at_reset"):
+            self.assertIn(k, hr[0])
+        st = analytics.status(self.conn, self.cfg, "b", now=last)
+        self.assertEqual([h["account"] for h in st["headroom"]], ["c", "b", "a", "d"])
+
+    def test_account_windows_newer_than_polls(self):
+        from usage_poller.models import AccountWindow
+        add_run(self.conn, T0, 50.0, account="a")
+        db.insert_account_windows(self.conn, [AccountWindow((T0 + H).isoformat(), "week", 55.0, RESET.isoformat(),
+                                                            account="a")])
+        self.assertEqual(analytics.headroom(self.conn, self.cfg, now=T0 + H)[0]["used_pct"], 55.0)
 
 
 if __name__ == "__main__":

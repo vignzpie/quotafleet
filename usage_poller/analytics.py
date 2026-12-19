@@ -1,4 +1,5 @@
-"""Forecasts, limit calibration, anomaly detection and alerts, all computed from poll_runs.
+"""Forecasts, limit calibration, anomaly detection, alerts, headroom and weekly history, computed
+from poll_runs (plus usage_daily for weeks before polling started).
 
 Every public function takes an optional keyword `now` (aware datetime) so tests can pin the clock.
 Tunables live in an optional [analytics] table of the config (see config.example.toml):
@@ -267,51 +268,155 @@ def _week_key(run: dict) -> str:
     return r.strftime("%Y-%m-%dT%H") if r else "noweek"
 
 
-def check_alerts(conn, cfg, runs=None, *, now: dt.datetime | None = None) -> list[str]:
-    """Send notifications for thresholds crossed, forecast warnings and anomalies. Returns messages sent.
+COOLDOWN_KINDS = {"forecast", "early_reset", "drain_spike", "stale_device"}
+HELD_SETTING = "alerts_held"
 
-    Dedupe (table `alerts`): each threshold once per week (crossing several at once sends only the
-    highest), the forecast warning once per week, each anomaly once. Also refreshes the calibrated
-    limit, since this runs after every poll.
+
+def _alert_opt(cfg, key, default):
+    return ((getattr(cfg, "raw", None) or {}).get("alerts") or {}).get(key, default)
+
+
+def parse_quiet_hours(spec: str | None) -> tuple[dt.time, dt.time] | None:
+    """"23:00-08:00" -> (23:00, 08:00); None/"" -> None. Raises ValueError on a bad spec."""
+    if not spec:
+        return None
+    a, sep, b = str(spec).partition("-")
+    if not sep:
+        raise ValueError(f"quiet_hours must look like '23:00-08:00', got {spec!r}")
+    return dt.time.fromisoformat(a.strip().zfill(5)), dt.time.fromisoformat(b.strip().zfill(5))
+
+
+def in_quiet_hours(cfg, now: dt.datetime) -> bool:
+    q = parse_quiet_hours(_alert_opt(cfg, "quiet_hours", None))
+    if not q or q[0] == q[1]:
+        return False
+    t = now.astimezone(cfg.tz).time()
+    start, end = q
+    return start <= t < end if start < end else (t >= start or t < end)
+
+
+def _max_sent_threshold(conn, acc: str, wk: str) -> float | None:
+    vals = []
+    for (k,) in conn.execute("SELECT key FROM alerts WHERE account=? AND key LIKE ?", (acc, f"threshold:{wk}:%")):
+        try:
+            vals.append(float(k.rsplit(":", 1)[1]))
+        except ValueError:
+            pass
+    return max(vals) if vals else None
+
+
+def _in_cooldown(conn, acc: str, kind: str, now: dt.datetime, minutes: float) -> bool:
+    if minutes <= 0:
+        return False
+    return conn.execute("SELECT 1 FROM alerts WHERE account=? AND kind=? AND ts > ? LIMIT 1",
+                        (acc, kind, _iso(now - dt.timedelta(minutes=minutes)))).fetchone() is not None
+
+
+def _reset_summary(conn, run: dict) -> tuple[str, str] | None:
+    """(key, message) summing up the previous week, if `run` is the first poll of a new week."""
+    acc, resets = run["account"], run.get("resets_at")
+    if run.get("account_pct") is None or not resets:
+        return None
+    prev = conn.execute(
+        """SELECT * FROM poll_runs WHERE account=? AND ts < ? AND account_pct IS NOT NULL AND resets_at IS NOT NULL
+           ORDER BY ts DESC LIMIT 1""", (acc, run["ts"])).fetchone()
+    if prev is None or same_reset(prev["resets_at"], resets) or parse(prev["resets_at"]) > parse(run["ts"]):
+        return None   # same week, or the previous week hasn't ended (early reset: anomaly alert covers it)
+    known = f"{prev['local_pct']:.0f}%"
+    other = "?" if prev["other_pct"] is None else f"{prev['other_pct']:.0f}%"
+    return (f"reset_summary:{_week_key(dict(prev))}",
+            f"[{acc}] Last week: {prev['account_pct']:.0f}% (known {known}, other {other})")
+
+
+def _flush_held(conn, cfg) -> str | None:
+    held = db.get_setting(conn, HELD_SETTING) or []
+    if not held:
+        return None
+    if len(held) == 1:
+        text = held[0]["message"]
+    else:
+        text = f"{len(held)} alerts held during quiet hours:\n" + "\n".join(f"- {h['message']}" for h in held)
+    pcts = [h["pct"] for h in held if h.get("pct") is not None]
+    accs = {h["account"] for h in held}
+    alerts_mod.send(cfg.alerts.notify, text, account=accs.pop() if len(accs) == 1 else "all",
+                    pct=max(pcts) if pcts else None)
+    db.set_setting(conn, HELD_SETTING, [])
+    return text
+
+
+def check_alerts(conn, cfg, runs=None, *, now: dt.datetime | None = None) -> list[str]:
+    """Send notifications for thresholds crossed, forecast warnings, anomalies and the weekly reset
+    summary. Returns the texts actually sent (a held-alerts summary counts as one).
+
+    Dedupe (table `alerts`): a threshold alerts when it is higher than any already sent this week
+    (crossing several at once sends one message naming the highest), the forecast warning once per
+    week, each anomaly once, the reset summary once per week.
+    [alerts] min_interval_minutes: per-kind cooldown for forecast and anomaly alerts; one that falls
+    inside it is deferred (not logged), so it goes out on a later poll if it still applies.
+    [alerts] quiet_hours: alerts are logged but held (setting "alerts_held") and sent as one summary
+    on the first check after quiet hours end. Thresholds >= 100% are sent anyway.
+    Also refreshes the calibrated limit, since this runs after every poll.
     """
     now = _now(now)
     if not runs:
         runs = [r for r in (db.latest_poll_run(conn, a.id) for a in cfg.accounts) if r]
+    quiet = in_quiet_hours(cfg, now)
+    cooldown = float(_alert_opt(cfg, "min_interval_minutes", 60))
     sent = []
+    if not quiet:
+        flushed = _flush_held(conn, cfg)
+        if flushed:
+            sent.append(flushed)
     for run in map(_as_dict, runs):
         acc, pct = run["account"], run.get("account_pct")
-        pending = []   # (kind, key, message)
+        pending = []   # (kind, key, message, urgent)
         wk = _week_key(run)
         if pct is not None:
+            summary = _reset_summary(conn, run)
+            if summary:
+                pending.append(("reset_summary", *summary, False))
             crossed = [t for t in sorted(cfg.alerts.thresholds) if pct >= t]
-            new = [t for t in crossed if not alerts_mod.already_sent(conn, acc, f"threshold:{wk}:{t:g}")]
-            if new:
-                for t in new[:-1]:   # lower thresholds crossed at the same time: mark, don't spam
-                    alerts_mod.record(conn, acc, "threshold", f"threshold:{wk}:{t:g}", f"(covered by {new[-1]:g}%)")
-                t = new[-1]
+            top = _max_sent_threshold(conn, acc, wk)
+            if crossed and (top is None or crossed[-1] > top):
+                t = crossed[-1]
                 pending.append(("threshold", f"threshold:{wk}:{t:g}",
-                                f"[{acc}] Weekly usage at {pct:.0f}% (crossed {t:g}%)"))
+                                f"[{acc}] Weekly usage at {pct:.0f}% (crossed {t:g}%)", t >= 100))
             fc = forecast(conn, cfg, acc, now=now)
             if (fc.get("hours_to_100") is not None and pct < 100
                     and fc["hours_to_100"] <= cfg.alerts.forecast_warn_hours):
                 when = parse(fc["hits_100_at"]).astimezone(cfg.tz)
                 pending.append(("forecast", f"forecast:{wk}",
                                 f"[{acc}] At this pace you'll hit 100% {when:%a %d %b %H:%M} "
-                                f"(in {fc['hours_to_100']:.1f} h, now {pct:.0f}%)"))
+                                f"(in {fc['hours_to_100']:.1f} h, now {pct:.0f}%)", False))
         for an in detect_anomalies(conn, cfg, acc, now=now):
             ident = f"{an['device']}:{an['last_seen']}" if an["kind"] == "stale_device" else an["ts"]
-            pending.append((an["kind"], f"anomaly:{an['kind']}:{ident}", f"[{acc}] {an['message']}"))
-        for kind, key, msg in pending:
+            pending.append((an["kind"], f"anomaly:{an['kind']}:{ident}", f"[{acc}] {an['message']}", False))
+        for kind, key, msg, urgent in pending:
             if alerts_mod.already_sent(conn, acc, key):
                 continue
-            alerts_mod.send(cfg.alerts.notify, msg, account=acc, pct=pct)
+            if kind in COOLDOWN_KINDS and _in_cooldown(conn, acc, kind, now, cooldown):
+                continue
             alerts_mod.record(conn, acc, kind, key, msg, ts=_iso(now))
+            if quiet and not urgent:
+                held = db.get_setting(conn, HELD_SETTING) or []
+                db.set_setting(conn, HELD_SETTING, held + [{"account": acc, "message": msg, "pct": pct,
+                                                             "ts": _iso(now)}])
+                continue
+            alerts_mod.send(cfg.alerts.notify, msg, account=acc, pct=pct)
             sent.append(msg)
         try:
             calibrate(conn, cfg, acc, now=now)
         except Exception:  # calibration is best-effort here
             pass
     return sent
+
+
+def recent_alerts(conn, account: str = "default", limit: int = 20) -> list[dict]:
+    """Alerts for display, without legacy "(covered by ...)" placeholders."""
+    rows = conn.execute(
+        """SELECT ts, kind, message FROM alerts WHERE account=? AND message NOT LIKE '(covered by %'
+           ORDER BY ts DESC, id DESC LIMIT ?""", (account, limit))
+    return [dict(r) for r in rows]
 
 
 # ---------- status / weeks / report ----------
@@ -371,12 +476,109 @@ def status(conn, cfg, account: str = "default", *, now: dt.datetime | None = Non
         "devices": device_rows(conn, cfg, latest, now),
         "anomalies": [{"kind": a["kind"], "ts": a["ts"], "message": a["message"]}
                       for a in detect_anomalies(conn, cfg, account, now=now)],
-        "alerts": [{"ts": a["ts"], "message": a["message"]} for a in alerts_mod.recent(conn, account, 20)],
+        "alerts": [{"ts": a["ts"], "message": a["message"]} for a in recent_alerts(conn, account, 20)],
+        "headroom": headroom(conn, cfg, now=now),
     }
 
 
+# ---------- headroom ----------
+
+HEADROOM_FULL_PCT = 95.0     # `usage-poller headroom` exits non-zero when every account is at least this full
+
+
+def _account_now(conn, account: str) -> dict | None:
+    """Latest known weekly window of an account: {used_pct, resets_at, ts} from account_windows or poll_runs."""
+    w = latest_windows(conn, account).get("week")
+    r = conn.execute("""SELECT ts, account_pct used_pct, resets_at FROM poll_runs
+                        WHERE account=? AND account_pct IS NOT NULL ORDER BY ts DESC LIMIT 1""", (account,)).fetchone()
+    cands = [x for x in (w, dict(r) if r else None) if x]
+    return max(cands, key=lambda x: parse(x["ts"])) if cands else None
+
+
+def headroom(conn, cfg, *, now: dt.datetime | None = None) -> list[dict]:
+    """Every configured account's capacity, most headroom first (unknown accounts last).
+    A window whose resets_at has passed counts as reset: used_pct 0, next resets_at a week on."""
+    now = _now(now)
+    out = []
+    for acc in cfg.accounts:
+        cur = _account_now(conn, acc.id)
+        row = {"account": acc.id, "used_pct": None, "resets_at": None, "hours_to_100": None,
+               "projected_pct_at_reset": None}
+        if cur:
+            resets = parse(cur["resets_at"])
+            if resets and resets <= now:
+                while resets <= now:
+                    resets += dt.timedelta(days=7)
+                row.update(used_pct=0.0, resets_at=_iso(resets))
+            else:
+                fc = forecast(conn, cfg, acc.id, now=now)
+                same = fc and fc.get("as_of") and parse(fc["as_of"]) >= parse(cur["ts"]) - dt.timedelta(minutes=1)
+                row.update(used_pct=float(cur["used_pct"]), resets_at=cur["resets_at"],
+                           hours_to_100=fc.get("hours_to_100") if same else None,
+                           projected_pct_at_reset=fc.get("projected_pct_at_reset") if same else None)
+        out.append(row)
+    big = float("inf")
+    out.sort(key=lambda r: (r["used_pct"] is None, r["used_pct"] if r["used_pct"] is not None else big,
+                            r["projected_pct_at_reset"] if r["projected_pct_at_reset"] is not None else big))
+    return out
+
+
+# ---------- weeks ----------
+
+ISO_WEEKDAYS = {d: i for i, d in enumerate(["mon", "tue", "wed", "thu", "fri", "sat", "sun"])}
+
+
+def parse_week_reset(spec: str) -> tuple[int, dt.time]:
+    """"thu 00:30" -> (3, 00:30). Weekday names may be longer ("thursday")."""
+    day, _, hm = str(spec).strip().lower().partition(" ")
+    if day[:3] not in ISO_WEEKDAYS:
+        raise ValueError(f"[hub] week_reset must look like 'thu 00:30', got {spec!r}")
+    return ISO_WEEKDAYS[day[:3]], dt.time.fromisoformat((hm.strip() or "00:00").zfill(5))
+
+
+def latest_known_reset(conn, account: str = "default") -> dt.datetime | None:
+    vals = [r[0] for r in conn.execute(
+        "SELECT max(resets_at) FROM poll_runs WHERE account=? AND resets_at IS NOT NULL", (account,))]
+    vals += [r[0] for r in conn.execute(
+        "SELECT max(resets_at) FROM account_windows WHERE account=? AND window='week' AND resets_at IS NOT NULL",
+        (account,))]
+    ts = [parse(v) for v in vals if v]
+    return max(ts) if ts else None
+
+
+def week_bounds_fn(conn, cfg, account: str = "default"):
+    """A function local date -> (week_start, resets_at) as aware datetimes. A week holds the local
+    dates from week_start's date up to (not including) resets_at's date, like the poller's sums.
+
+    Boundaries come from the latest known resets_at, stepping 7 days; else [hub].week_reset
+    ("thu 00:30", local time); else ISO weeks (Monday 00:00 local)."""
+    tz = cfg.tz
+    anchor = latest_known_reset(conn, account)
+    if anchor is not None:
+        anchor_date = anchor.astimezone(tz).date()
+
+        def bounds(d: dt.date):
+            k = (d - anchor_date).days // 7 + 1
+            end = anchor + dt.timedelta(days=7 * k)
+            return end - dt.timedelta(days=7), end
+        return bounds
+    spec = ((getattr(cfg, "raw", None) or {}).get("hub") or {}).get("week_reset")
+    wday, at = parse_week_reset(spec) if spec else (0, dt.time(0, 0))
+
+    def bounds(d: dt.date):
+        start = d - dt.timedelta(days=(d.weekday() - wday) % 7)
+        s = dt.datetime.combine(start, at, tz)
+        e = dt.datetime.combine(start + dt.timedelta(days=7), at, tz)
+        return s, e
+    return bounds
+
+
 def weeks(conn, cfg, account: str = "default", limit: int = 12) -> list[dict]:
-    """One summary per weekly cycle (split on resets_at changes), newest first."""
+    """One summary per weekly cycle, newest first.
+
+    Weeks with polls are split on resets_at changes. Past weeks that only have usage_daily rows
+    (before polling started, or filled in by `backfill`) are added as "local only": final/peak
+    account % and other_pct None, local_usd from usage_daily, polls 0."""
     groups: list[list[dict]] = []
     for r in _pct_runs(conn, account):
         if not r["resets_at"]:
@@ -386,13 +588,34 @@ def weeks(conn, cfg, account: str = "default", limit: int = 12) -> list[dict]:
         else:
             groups.append([r])
     out = []
-    for g in reversed(groups[-limit:] if limit else groups):
+    covered: list[tuple[dt.date, dt.date]] = []
+    for g in groups:
         last = g[-1]
+        end = parse(last["resets_at"])
+        start = parse(last["week_start"]) if last["week_start"] else end - dt.timedelta(days=7)
+        covered.append((start.astimezone(cfg.tz).date(), end.astimezone(cfg.tz).date()))
         out.append({"week_start": last["week_start"], "resets_at": last["resets_at"],
                     "final_account_pct": last["account_pct"], "peak_account_pct": max(r["account_pct"] for r in g),
                     "local_usd": last["local_usd"], "local_pct": last["local_pct"], "other_pct": last["other_pct"],
-                    "by_device": last["by_device"], "polls": len(g)})
-    return out
+                    "by_device": last["by_device"], "polls": len(g), "local_only": False})
+    bounds = week_bounds_fn(conn, cfg, account)
+    limit_usd, _ = limit_info(conn, cfg)
+    local: dict[str, dict] = {}
+    for date_s, dev, cost in db.usage_by_date_device(conn):
+        d = dt.date.fromisoformat(date_s)
+        if any(a <= d < b for a, b in covered):
+            continue
+        s, e = bounds(d)
+        w = local.setdefault(_iso(e), {"week_start": _iso(s), "resets_at": _iso(e), "by_device": {}})
+        w["by_device"][dev] = w["by_device"].get(dev, 0.0) + cost
+    for w in local.values():
+        usd = round(sum(w["by_device"].values()), 2)
+        out.append({"week_start": w["week_start"], "resets_at": w["resets_at"], "final_account_pct": None,
+                    "peak_account_pct": None, "local_usd": usd, "local_pct": round(100 * usd / limit_usd, 1),
+                    "other_pct": None, "by_device": {k: round(v, 2) for k, v in sorted(w["by_device"].items())},
+                    "polls": 0, "local_only": True})
+    out.sort(key=lambda w: parse(w["resets_at"]), reverse=True)
+    return out[:limit] if limit else out
 
 
 def _fmt(ts: str | None, cfg) -> str:
