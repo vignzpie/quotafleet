@@ -94,6 +94,11 @@ def cmd_uninstall(a):
     return 0
 
 
+def cmd_init(a):
+    from . import setup
+    return setup.init(a.path, yes=a.yes, force=a.force, hub=a.hub, agent_url=a.agent)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="usage-poller", description="Track Claude subscription usage across devices.")
     p.add_argument("--config", help="path to config.toml")
@@ -128,6 +133,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("what", choices=["poll", "serve", "push"])
     s.add_argument("--dry-run", action="store_true", help="print the commands, change nothing")
     s.set_defaults(fn=cmd_uninstall)
+    s = sub.add_parser("init", help="write a starter config for this machine")
+    s.add_argument("--path", help="where to write (default ~/.config/usage-poller/config.toml)")
+    s.add_argument("--yes", "-y", action="store_true", help="accept detected defaults, ask nothing")
+    s.add_argument("--force", action="store_true", help="overwrite an existing file")
+    s.add_argument("--hub", action="store_true", help="this machine is the hub: generate an ingest token")
+    s.add_argument("--agent", metavar="HUB_URL", help="this machine pushes to the hub at HUB_URL")
+    s.set_defaults(fn=cmd_init)
     return p
 
 
