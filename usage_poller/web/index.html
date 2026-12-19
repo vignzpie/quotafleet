@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Claude usage</title>
+<link id="favicon" rel="icon" href="data:,">
 <link rel="stylesheet" href="/static/style.css">
 <script src="/static/app.js" defer></script>
 </head>
@@ -15,7 +16,7 @@
     <span class="sub">all devices, one account</span>
   </div>
   <div class="controls">
-    <label id="account-picker" hidden>Account <select id="account"></select></label>
+    <div id="account-tabs" class="tabs" role="tablist" aria-label="Account" hidden></div>
     <span id="updated" class="muted" aria-live="polite"></span>
     <button id="refresh" type="button" title="Refresh now">Refresh</button>
   </div>
@@ -24,6 +25,11 @@
 <div id="banner" class="banner" role="alert" hidden></div>
 
 <main>
+  <section class="card wide" id="headroom-card" aria-labelledby="h-headroom" hidden>
+    <h2 id="h-headroom">Headroom by account</h2>
+    <div id="headroom"></div>
+  </section>
+
   <section class="card headline" id="headline" aria-labelledby="h-week">
     <h2 id="h-week" class="visually-hidden">This week</h2>
     <div class="gauge-wrap"><svg id="gauge" viewBox="0 0 200 120" role="img" aria-label="Weekly usage gauge"></svg></div>
@@ -57,8 +63,12 @@
   <section class="card wide" aria-labelledby="h-daily">
     <div class="card-head">
       <h2 id="h-daily">Daily usage, last 30 days</h2>
-      <div class="legend" id="daily-legend"></div>
+      <div class="seg" role="group" aria-label="Group daily usage">
+        <button type="button" data-mode="device" aria-pressed="true">By device</button>
+        <button type="button" data-mode="source" aria-pressed="false">By source</button>
+      </div>
     </div>
+    <div class="legend legend-row" id="daily-legend"></div>
     <div class="chart" id="daily-chart"></div>
   </section>
 
@@ -68,7 +78,10 @@
   </section>
 
   <section class="card" aria-labelledby="h-events">
-    <h2 id="h-events">Anomalies &amp; alerts</h2>
+    <div class="card-head">
+      <h2 id="h-events">Anomalies &amp; alerts</h2>
+      <button type="button" id="events-toggle" class="linkish" hidden></button>
+    </div>
     <div id="events"></div>
   </section>
 </main>
@@ -77,7 +90,7 @@
 
 <footer class="muted small">
   <span>“Other devices + web” = account % from Anthropic − known devices’ $ ÷ weekly limit.</span>
-  <span>Refreshes every 60 s.</span>
+  <span>Refreshes every 60 s · <a href="/api/status">/api/status</a> · <a href="/metrics">/metrics</a></span>
 </footer>
 </body>
 </html>
