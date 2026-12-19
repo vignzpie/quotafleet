@@ -21,10 +21,13 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import ipaddress
 import secrets
+import ssl
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 from . import __version__, account, ingest, sources
 
@@ -50,7 +53,36 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_opener = urllib.request.build_opener(_NoRedirect)
+# Redirects are refused and https certificates/hostnames are always verified (explicit context, so a
+# process-wide ssl default can't weaken it). Only http(s) hub URLs are accepted (see check_hub_url).
+_opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+
+
+def is_loopback(host: str | None) -> bool:
+    if not host:
+        return False
+    if host.lower() == "localhost" or host.lower().endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def check_hub_url(hub_url: str) -> tuple[str, list[str]]:
+    """-> (ingest URL, warnings). Raises ValueError for anything but an http(s) URL with a host."""
+    u = urlsplit(str(hub_url).strip())
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise ValueError("[agent] hub_url must be an http:// or https:// URL, e.g. \"https://hub.local:8787\"")
+    if u.username or u.password:
+        raise ValueError("[agent] hub_url must not contain credentials; use [agent] token")
+    if u.query or u.fragment:
+        raise ValueError("[agent] hub_url must not contain a query or fragment")
+    warns = []
+    if u.scheme == "http" and not is_loopback(u.hostname):
+        warns.append("hub_url is plain http: the ingest token crosses the network unencrypted "
+                     "(fine on a trusted LAN or a VPN like Tailscale; otherwise use https)")
+    return f"{u.scheme}://{u.netloc}{u.path.rstrip('/')}/api/ingest", warns
 
 
 def _urlopen(req: urllib.request.Request, timeout: float):
@@ -104,6 +136,10 @@ def _spool_files(d: str) -> list[str]:
 
 def _spool_write(d: str, payload: dict) -> str:
     os.makedirs(d, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(d, 0o700)   # payloads are private usage data
+    except OSError:
+        pass
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     path = os.path.join(d, f"{stamp}-{secrets.token_hex(4)}.json")
     tmp = path + ".tmp"
@@ -146,7 +182,7 @@ def build(cfg, now: dt.datetime | None = None) -> tuple[dict, list[str]]:
     if opts.get("account"):
         for acc in cfg.accounts:
             try:
-                wins += account.fetch(acc)
+                wins += account.fetch(acc, cfg)
             except Exception as e:
                 warns.append(f"account {acc.id}: {e}")
     meta = {"sources": [s.type for s in dev.sources], "agent": __version__, "days": days}
@@ -161,13 +197,11 @@ def push(cfg, payload: dict | None = None) -> dict:
     token = opts.get("token") or cfg.ingest_token or os.environ.get("USAGE_POLLER_TOKEN")
     if not token:
         raise ValueError("no ingest token: set [agent] token, [hub] ingest_token or env USAGE_POLLER_TOKEN")
-    url = cfg.hub_url.rstrip("/") + "/api/ingest"
+    url, url_warns = check_hub_url(cfg.hub_url)
     warns: list[str] = []
     if payload is None:
         payload, warns = build(cfg)
-    if url.startswith("http://") and not any(h in url for h in ("://127.0.0.1", "://localhost", "://[::1]")):
-        warns.append("hub_url is plain http: the ingest token crosses the network unencrypted "
-                     "(fine on a trusted LAN or a VPN like Tailscale; otherwise use https)")
+    warns += url_warns
 
     d = spool_dir()
     summary = {"device": payload["device"]["id"], "hub": cfg.hub_url,

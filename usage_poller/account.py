@@ -26,8 +26,10 @@ from __future__ import annotations
 import datetime as dt
 import email.utils
 import json
+import math
 import os
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -47,11 +49,38 @@ USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 KEYCHAIN_SERVICE = "Claude Code-credentials"
 DEFAULT_CREDENTIALS = "~/.claude/.credentials.json"
 DEFAULT_RETRY_AFTER_S = 300
+MAX_RETRY_AFTER_S = 24 * 3600
 RENEW_HINT = "open Claude Code once (any command) so it renews its login; usage-poller never refreshes tokens itself"
 
 
 class AuthError(RuntimeError):
     pass
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would carry the Authorization header (the OAuth token) to a redirect target."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+
+
+def _urlopen(req, timeout):
+    return _opener.open(req, timeout=timeout)
+
+
+def _check_url(url: str) -> str:
+    """The token only goes to https URLs (plain http only to this machine, for tests/proxies)."""
+    from urllib.parse import urlsplit
+    u = urlsplit(str(url))
+    host = (u.hostname or "").lower()
+    if u.scheme == "https" and host:
+        return url
+    if u.scheme == "http" and host in ("127.0.0.1", "localhost", "::1"):
+        return url
+    raise AuthError("oauth url must be https:// (the OAuth token is sent to it)")
 
 
 def fetch(acc: AccountCfg, cfg=None) -> list[AccountWindow]:
@@ -259,19 +288,34 @@ def _save_cache(path: str | None, acc_id: str, entry: dict) -> None:
         raise
 
 
-def _retry_after(value: str | None, now: float) -> float:
-    if not value:
+def _retry_after(value, now: float) -> float:
+    """Seconds to wait from a Retry-After header: delta-seconds or an HTTP date. Anything odd
+    (garbage, NaN, inf, absurdly long) falls back to the default or is clamped to 24 h."""
+    if not isinstance(value, str) or not value.strip():
         return DEFAULT_RETRY_AFTER_S
-    value = value.strip()
+    value = value.strip()[:100]
+    wait: float | None = None
     try:
-        return max(0.0, float(value))
+        wait = float(value)
     except ValueError:
-        pass
-    try:
-        when = email.utils.parsedate_to_datetime(value)
-        return max(0.0, when.timestamp() - now)
-    except (TypeError, ValueError):
+        try:
+            when = email.utils.parsedate_to_datetime(value)
+            if when.tzinfo is None:          # "-0000" / no zone: HTTP dates are GMT
+                when = when.replace(tzinfo=dt.timezone.utc)
+            wait = when.timestamp() - now
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return DEFAULT_RETRY_AFTER_S
+    if wait is None or not math.isfinite(wait):
         return DEFAULT_RETRY_AFTER_S
+    return min(MAX_RETRY_AFTER_S, max(0.0, wait))
+
+
+def _num(v, default: float = 0.0) -> float:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return default
+    return f if math.isfinite(f) else default
 
 
 def _from_cache(entry: dict, acc: AccountCfg, **extra) -> list[AccountWindow]:
@@ -286,18 +330,19 @@ def fetch_oauth(acc: AccountCfg, cache_file: str | None = None, now: float | Non
     now = time.time() if now is None else now
     entry = _load_cache(cache_file, acc.id)
     has_data = isinstance(entry.get("data"), dict)
-    if has_data and now - float(entry.get("fetched_at", 0)) < float(opts.get("min_interval_s", 120)):
+    if has_data and now - _num(entry.get("fetched_at")) < float(opts.get("min_interval_s", 120)):
         return _from_cache(entry, acc)
-    backoff = float(entry.get("backoff_until", 0))
+    backoff = min(_num(entry.get("backoff_until")), now + MAX_RETRY_AFTER_S)
     if backoff > now:
         if has_data:
             return _from_cache(entry, acc, stale=True, backoff_until=backoff)
         raise RuntimeError(f"usage endpoint rate-limited; retrying in {int(backoff - now)}s")
 
+    url = _check_url(opts.get("url", USAGE_URL))
     token, expires_ms = read_token(opts)
     if expires_ms is not None and expires_ms / 1000 <= now:
         raise AuthError(f"Claude Code's OAuth token has expired; {RENEW_HINT}")
-    req = urllib.request.Request(opts.get("url", USAGE_URL), headers={
+    req = urllib.request.Request(url, headers={
         "Authorization": f"Bearer {token}",
         "anthropic-beta": "oauth-2025-04-20",
         "User-Agent": f"usage-poller/{__version__}",
@@ -305,9 +350,12 @@ def fetch_oauth(acc: AccountCfg, cache_file: str | None = None, now: float | Non
     })
     del token
     try:
-        with urllib.request.urlopen(req, timeout=float(opts.get("timeout_s", 20))) as r:
+        with _urlopen(req, timeout=float(opts.get("timeout_s", 20))) as r:
             body = r.read()
     except urllib.error.HTTPError as e:
+        e.close()
+        if 300 <= e.code < 400:
+            raise RuntimeError(f"usage endpoint redirected (HTTP {e.code}); not following it with the token") from None
         if e.code in (401, 403):
             raise AuthError(f"usage endpoint rejected the OAuth token (HTTP {e.code}); {RENEW_HINT}") from None
         if e.code == 429:
@@ -320,6 +368,8 @@ def fetch_oauth(acc: AccountCfg, cache_file: str | None = None, now: float | Non
         raise RuntimeError(f"usage endpoint returned HTTP {e.code}") from None
     except urllib.error.URLError as e:
         raise RuntimeError(f"usage endpoint unreachable: {e.reason}") from None
+    except (OSError, ValueError) as e:  # timeouts during read, resets, malformed responses
+        raise RuntimeError(f"usage endpoint request failed: {type(e).__name__}") from None
     finally:
         req.headers.pop("Authorization", None)
     try:

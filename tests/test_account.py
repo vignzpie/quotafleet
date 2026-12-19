@@ -128,7 +128,7 @@ class OauthFetchTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
 
     def urlopen_ok(self):
-        return mock.patch("urllib.request.urlopen", return_value=FakeResp(fixture("oauth_usage.json").encode()))
+        return mock.patch("usage_poller.account._urlopen", return_value=FakeResp(fixture("oauth_usage.json").encode()))
 
     def test_success_request_and_cache(self):
         with self.urlopen_ok() as m:
@@ -151,14 +151,14 @@ class OauthFetchTest(unittest.TestCase):
         def fake(req, timeout):
             seen["auth"] = req.get_header("Authorization")
             return FakeResp(b"{}")
-        with mock.patch("urllib.request.urlopen", side_effect=fake):
+        with mock.patch("usage_poller.account._urlopen", side_effect=fake):
             account.fetch_oauth(self.acc, self.cache, now=NOW)
         self.assertEqual(seen["auth"], "Bearer " + FAKE_TOKEN)
 
     def test_serves_cache_within_min_interval(self):
         with self.urlopen_ok():
             account.fetch_oauth(self.acc, self.cache, now=NOW)
-        with mock.patch("urllib.request.urlopen") as m:
+        with mock.patch("usage_poller.account._urlopen") as m:
             wins = account.fetch_oauth(self.acc, self.cache, now=NOW + 60)
         m.assert_not_called()
         self.assertTrue(all(w.raw["cached"] for w in wins))
@@ -170,10 +170,10 @@ class OauthFetchTest(unittest.TestCase):
     def test_429_with_cache_backs_off(self):
         with self.urlopen_ok():
             account.fetch_oauth(self.acc, self.cache, now=NOW)
-        with mock.patch("urllib.request.urlopen", side_effect=http_error(429, {"Retry-After": "600"})):
+        with mock.patch("usage_poller.account._urlopen", side_effect=http_error(429, {"Retry-After": "600"})):
             wins = account.fetch_oauth(self.acc, self.cache, now=NOW + 200)
         self.assertTrue(all(w.raw["cached"] and w.raw["stale"] for w in wins))
-        with mock.patch("urllib.request.urlopen") as m:          # still backing off: no request
+        with mock.patch("usage_poller.account._urlopen") as m:          # still backing off: no request
             wins = account.fetch_oauth(self.acc, self.cache, now=NOW + 500)
         m.assert_not_called()
         self.assertTrue(wins[0].raw["cached"])
@@ -182,10 +182,10 @@ class OauthFetchTest(unittest.TestCase):
         m.assert_called_once()
 
     def test_429_without_cache_raises(self):
-        with mock.patch("urllib.request.urlopen", side_effect=http_error(429)):
+        with mock.patch("usage_poller.account._urlopen", side_effect=http_error(429)):
             with self.assertRaisesRegex(RuntimeError, "429.*300s"):
                 account.fetch_oauth(self.acc, self.cache, now=NOW)
-        with mock.patch("urllib.request.urlopen") as m:
+        with mock.patch("usage_poller.account._urlopen") as m:
             with self.assertRaisesRegex(RuntimeError, "rate-limited"):
                 account.fetch_oauth(self.acc, self.cache, now=NOW + 10)
         m.assert_not_called()
@@ -194,8 +194,58 @@ class OauthFetchTest(unittest.TestCase):
         self.assertEqual(account._retry_after("Thu, 01 Jan 1970 00:01:40 GMT", 40.0), 60.0)
         self.assertEqual(account._retry_after("nonsense", 0), account.DEFAULT_RETRY_AFTER_S)
 
+    def test_retry_after_robust(self):
+        ra = account._retry_after
+        self.assertEqual(ra("120", 0), 120.0)
+        self.assertEqual(ra("-5", 0), 0.0)
+        self.assertEqual(ra("1e12", 0), account.MAX_RETRY_AFTER_S)
+        for odd in ["nan", "inf", "-inf", "", "   ", None, 5, "Thu, 99 Foo 1970", "x" * 10_000]:
+            self.assertEqual(ra(odd, 0), account.DEFAULT_RETRY_AFTER_S, repr(odd))
+        self.assertEqual(ra("Thu, 01 Jan 1970 00:01:40 -0000", 40.0), 60.0)  # naive date = GMT, not local time
+
+    def test_429_with_infinite_retry_after_does_not_crash(self):
+        with mock.patch("usage_poller.account._urlopen", side_effect=http_error(429, {"Retry-After": "inf"})):
+            with self.assertRaisesRegex(RuntimeError, "300s"):
+                account.fetch_oauth(self.acc, self.cache, now=NOW)
+        with open(self.cache, "w") as f:
+            json.dump({"default": {"backoff_until": "garbage", "fetched_at": None}}, f)
+        with self.urlopen_ok():
+            self.assertTrue(account.fetch_oauth(self.acc, self.cache, now=NOW))
+
+    def test_token_never_in_errors_cache_or_repr(self):
+        errors = [http_error(500), http_error(401), http_error(302), http_error(429),
+                  urllib.error.URLError("offline"), TimeoutError("timed out"), ConnectionResetError()]
+        for err in errors:
+            with mock.patch("usage_poller.account._urlopen", side_effect=err):
+                with self.assertRaises(Exception) as cm:
+                    account.fetch_oauth(self.acc, None, now=NOW)
+            e = cm.exception
+            self.assertNotIsInstance(e, (OSError, urllib.error.URLError), repr(err))
+            for text in (str(e), repr(e), repr(e.__context__), repr(e.__cause__)):
+                self.assertNotIn(FAKE_TOKEN, text)
+            self.assertTrue(e.__suppress_context__)
+        with self.urlopen_ok():
+            account.fetch_oauth(self.acc, self.cache, now=NOW)
+        with open(self.cache) as f:
+            self.assertNotIn(FAKE_TOKEN, f.read())
+        self.assertEqual(os.stat(self.cache).st_mode & 0o777, 0o600)
+
+    def test_oauth_url_must_be_https(self):
+        for url in ["http://api.example.com/usage", "ftp://x", "file:///etc/passwd"]:
+            acc = AccountCfg(id="default", source="oauth", options={"url": url})
+            with mock.patch("usage_poller.account._urlopen") as m:
+                with self.assertRaises(account.AuthError):
+                    account.fetch_oauth(acc, None, now=NOW)
+            m.assert_not_called()
+
+    def test_oauth_opener_refuses_redirects_and_verifies_tls(self):
+        self.assertIsNone(account._NoRedirect().redirect_request(None, None, 302, "", {}, "https://elsewhere/"))
+        https = [h for h in account._opener.handlers if isinstance(h, account.urllib.request.HTTPSHandler)]
+        self.assertEqual(https[0]._context.verify_mode, account.ssl.CERT_REQUIRED)
+        self.assertTrue(https[0]._context.check_hostname)
+
     def test_401_says_open_claude_code_and_never_refreshes(self):
-        with mock.patch("urllib.request.urlopen", side_effect=http_error(401)) as m:
+        with mock.patch("usage_poller.account._urlopen", side_effect=http_error(401)) as m:
             with self.assertRaisesRegex(account.AuthError, "open Claude Code once") as cm:
                 account.fetch_oauth(self.acc, self.cache, now=NOW)
         self.assertEqual(m.call_count, 1)
@@ -203,19 +253,19 @@ class OauthFetchTest(unittest.TestCase):
 
     def test_expired_token_no_request(self):
         self.read_token.return_value = (FAKE_TOKEN, (NOW - 1) * 1000)
-        with mock.patch("urllib.request.urlopen") as m:
+        with mock.patch("usage_poller.account._urlopen") as m:
             with self.assertRaisesRegex(account.AuthError, "expired.*open Claude Code once"):
                 account.fetch_oauth(self.acc, self.cache, now=NOW)
         m.assert_not_called()
 
     def test_other_errors(self):
-        with mock.patch("urllib.request.urlopen", side_effect=http_error(500)):
+        with mock.patch("usage_poller.account._urlopen", side_effect=http_error(500)):
             with self.assertRaisesRegex(RuntimeError, "HTTP 500"):
                 account.fetch_oauth(self.acc, self.cache, now=NOW)
-        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        with mock.patch("usage_poller.account._urlopen", side_effect=urllib.error.URLError("offline")):
             with self.assertRaisesRegex(RuntimeError, "unreachable"):
                 account.fetch_oauth(self.acc, self.cache, now=NOW)
-        with mock.patch("urllib.request.urlopen", return_value=FakeResp(b"<html>")):
+        with mock.patch("usage_poller.account._urlopen", return_value=FakeResp(b"<html>")):
             with self.assertRaisesRegex(RuntimeError, "not JSON"):
                 account.fetch_oauth(self.acc, self.cache, now=NOW)
 
