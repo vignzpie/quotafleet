@@ -78,7 +78,9 @@ def _source(t: dict[str, Any]) -> SourceCfg:
 
 
 def find_config(path: str | None = None) -> str | None:
-    for p in [path, os.environ.get("USAGE_POLLER_CONFIG"), "config.toml", "~/.config/usage-poller/config.toml"]:
+    if path:  # an explicit path never falls back to another file
+        return expand(path) if os.path.exists(expand(path)) else None
+    for p in [os.environ.get("USAGE_POLLER_CONFIG"), "config.toml", "~/.config/usage-poller/config.toml"]:
         if p and os.path.exists(expand(p)):
             return expand(p)
     return None

@@ -227,7 +227,8 @@ class SubprocessTest(Base):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("62% wk", p.stdout)
         p = subprocess.run([sys.executable, "-m", "usage_poller", "--config", os.path.join(self.dir, "missing.toml"),
-                            "statusline"], input="{bad", capture_output=True, text=True, env=env, timeout=30)
+                            "statusline"], input="{bad", capture_output=True, text=True, env=env, timeout=30,
+                           cwd=self.dir)
         self.assertEqual((p.returncode, p.stdout), (0, "\n"))
 
 
