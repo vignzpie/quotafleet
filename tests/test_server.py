@@ -22,7 +22,7 @@ class _Srv:
         self.dir = tempfile.mkdtemp(prefix="up-test-")
         self.cfg = server.demo_config(os.path.join(self.dir, "t.db"), **hub)
         conn = db.connect(self.cfg.db)
-        self.seed = server.seed_demo(conn, now=NOW, past_weeks=2)
+        self.seed = server.seed_demo(conn, now=NOW, past_weeks=3, local_only_weeks=1)
         conn.close()
         self.httpd = server.make_server(self.cfg, "127.0.0.1", 0, quiet=True)
         self.port = self.httpd.server_address[1]
@@ -129,10 +129,78 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(server.downsample([1, 2, 3], 10), [1, 2, 3])
 
     def test_daily_filters(self):
-        st, _, rows = self.s.get_json("/api/daily?since=2026-12-10&until=2026-12-12&device=mac")
+        st, _, rows = self.s.get_json("/api/daily?since=2026-12-10&until=2026-12-12&device=laptop")
         self.assertEqual(st, 200)
         self.assertTrue(rows)
-        self.assertTrue(all(r["device"] == "mac" and "2026-12-10" <= r["date"] <= "2026-12-12" for r in rows))
+        self.assertTrue(all(r["device"] == "laptop" and "2026-12-10" <= r["date"] <= "2026-12-12" for r in rows))
+
+    def test_daily_group_source(self):
+        q = "/api/daily?since=2026-12-10&until=2026-12-12"
+        _, _, raw = self.s.get_json(q)
+        st, _, rows = self.s.get_json(q + "&group=source")
+        self.assertEqual(st, 200)
+        self.assertTrue(rows)
+        keys = [(r["date"], r["source"]) for r in rows]
+        self.assertEqual(keys, sorted(set(keys)))  # one row per (date, source), sorted
+        self.assertIn("hermes:research", {r["source"] for r in rows})
+        for r in rows:
+            self.assertNotIn("device", r)
+            want = [x for x in raw if x["date"] == r["date"] and x["source"] == r["source"]]
+            self.assertAlmostEqual(r["cost_usd"], sum(x["cost_usd"] for x in want), places=2)
+            self.assertEqual(r["tokens"], sum(x["tokens"] for x in want))
+            self.assertEqual(sorted(r["devices"]), sorted({x["device"] for x in want}))
+        # research runs on two devices, so its rows aggregate across them
+        self.assertTrue(any(len(r["devices"]) > 1 for r in rows if r["source"] == "hermes:research"))
+
+    def test_daily_group_device_and_filters(self):
+        st, _, rows = self.s.get_json("/api/daily?since=2026-12-10&until=2026-12-12&group=device")
+        self.assertEqual(st, 200)
+        keys = [(r["date"], r["device"]) for r in rows]
+        self.assertEqual(keys, sorted(set(keys)))
+        lap = [r for r in rows if r["device"] == "laptop"]
+        self.assertEqual(sorted(lap[0]["sources"]), ["claude_code", "hermes:default", "hermes:research"])
+        _, _, only = self.s.get_json("/api/daily?since=2026-12-10&until=2026-12-12&group=source&device=pi")
+        self.assertEqual({r["source"] for r in only}, {"hermes:research"})
+        self.assertEqual(self.s.get_json("/api/daily?group=model")[0], 400)
+
+    def test_daily_grouped_unit(self):
+        rows = [{"date": "2026-12-01", "device": "a", "source": "x", "cost_usd": 1.0, "tokens": 5, "sessions": 1},
+                {"date": "2026-12-01", "device": "b", "source": "x", "cost_usd": 2.5, "tokens": 1, "sessions": 2},
+                {"date": "2026-12-01", "device": "a", "source": "y", "cost_usd": 0.5}]
+        out = server.daily_grouped(rows, "source")
+        self.assertEqual([(r["source"], r["cost_usd"], r["tokens"], r["devices"]) for r in out],
+                         [("x", 3.5, 6, ["a", "b"]), ("y", 0.5, 0, ["a"])])
+        self.assertEqual([(r["device"], r["cost_usd"]) for r in server.daily_grouped(rows, "device")],
+                         [("a", 1.5), ("b", 2.5)])
+        self.assertEqual(server.daily_grouped([], "device"), [])
+
+    def test_status_week_sources_alerts(self):
+        _, _, j = self.s.get_json("/api/status")
+        self.assertEqual(set(j), {"default", "work"})  # demo has a second account
+        d = j["default"]
+        self.assertEqual(d["week"]["basis"], "poll")
+        self.assertEqual(d["week"]["resets_at"], self.s.seed["resets_at"])
+        self.assertEqual(d["week"]["start_date"], self.s.seed["week_start"][:10])
+        lap = next(x for x in d["devices"] if x["id"] == "laptop")
+        self.assertEqual(set(lap["sources"]), {"claude_code", "hermes:research", "hermes:default"})
+        self.assertAlmostEqual(sum(lap["sources"].values()), lap["week_usd"], delta=0.05)
+        self.assertNotEqual(j["work"]["week"]["resets_at"], d["week"]["resets_at"])
+        self.assertTrue(d["alerts"])
+        for a in d["alerts"]:
+            self.assertIn("kind", a)
+            self.assertEqual(a["suppressed"], a["message"].startswith("("))
+        # analytics drops "(covered by …)" placeholders at the source, so none should reach the page
+        self.assertFalse(any(a["suppressed"] for a in d["alerts"]))
+
+    def test_weeks_local_only(self):
+        _, _, weeks = self.s.get_json("/api/weeks")
+        local = [w for w in weeks if w.get("final_account_pct") is None]
+        self.assertGreaterEqual(len(local), 1)  # seeded weeks with usage but no account %
+        self.assertEqual(weeks[-1], local[-1])   # the oldest week is local-only
+        self.assertTrue(all(w["local_usd"] > 0 and not w.get("polls") for w in local))
+        keys = [w["resets_at"] for w in weeks]
+        self.assertEqual(keys, sorted(keys, reverse=True))
+        self.assertEqual(len(set(keys)), len(keys))
 
     def test_account_series(self):
         st, _, rows = self.s.get_json("/api/account?window=five_hour")
@@ -147,8 +215,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(len(devs), len(server.DEMO_DEVICES))
         st, _, weeks = self.s.get_json("/api/weeks")
         self.assertEqual(st, 200)
-        polled = [w for w in weeks if w.get("polls")]
-        self.assertEqual(len(polled), 3)  # current + 2 past weeks; older seeded usage shows as local-only weeks
+        self.assertEqual(sum(w.get("final_account_pct") is not None for w in weeks), 3)  # current + 2 polled past weeks
         self.assertEqual(weeks[0]["resets_at"], self.s.seed["resets_at"])
         for k in ["week_start", "resets_at", "final_account_pct", "local_usd", "local_pct", "other_pct"]:
             self.assertIn(k, weeks[0])
@@ -178,12 +245,12 @@ class ServerTest(unittest.TestCase):
                      "usage_poller_forecast_hours_to_100"]:
             self.assertIn(f"# TYPE {name} gauge", text)
         self.assertRegex(text, r'usage_poller_account_pct\{account="default"\} \d')
-        self.assertRegex(text, r'usage_poller_device_week_usd\{account="default",device="mac"\} \d')
+        self.assertRegex(text, r'usage_poller_device_week_usd\{account="default",device="laptop"\} \d')
 
     # ----- ingest
     def _payload(self, dev="pushy"):
         return {"version": 1, "device": {"id": dev, "name": "Pushy"},
-                "usage_daily": [{"device": "mac", "source": "claude_code", "date": "2026-12-18", "cost_usd": 3.5}]}
+                "usage_daily": [{"device": "laptop", "source": "claude_code", "date": "2026-12-18", "cost_usd": 3.5}]}
 
     def _post(self, body, token=INGEST, ctype="application/json"):
         h = {"Content-Type": ctype}
@@ -198,7 +265,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(j["device"], "pushy")
         self.assertEqual(j["usage_rows"], 1)
         _, _, rows = self.s.get_json("/api/daily?device=pushy")
-        self.assertEqual(len(rows), 1)  # row forced onto the pushing device, not "mac"
+        self.assertEqual(len(rows), 1)  # row forced onto the pushing device, not "laptop"
         _, _, devs = self.s.get_json("/api/devices")
         self.assertEqual(next(d for d in devs if d["id"] == "pushy")["kind"], "pushed")
 
@@ -287,6 +354,41 @@ class StatusFallbackTest(unittest.TestCase):
         self.assertTrue(all(d["stale"] for d in st["devices"]))
         self.assertEqual(server.weeks(conn, cfg, "default"), [])
         self.assertIn("# TYPE usage_poller_account_pct gauge", server.metrics_text(conn, cfg))
+        conn.close()
+
+
+class NoPollsTest(unittest.TestCase):
+    """Daily usage but no poll yet: the week and device $ still come from usage_daily."""
+
+    def test_week_from_daily(self):
+        cfg = server.demo_config(":memory:")
+        conn = db.connect(":memory:")
+        info = server.seed_demo(conn, now=NOW, past_weeks=1, polls=False)
+        self.assertEqual(info["runs"], 0)
+        st = server.status(conn, cfg, "default")
+        self.assertIsNone(st["latest"])
+        wk = st["week"]
+        self.assertEqual(wk["basis"], "rolling")
+        self.assertIsNone(wk["resets_at"])
+        lap = next(x for x in st["devices"] if x["id"] == "laptop")
+        self.assertGreater(lap["week_usd"], 0)
+        self.assertAlmostEqual(sum(lap["sources"].values()), lap["week_usd"], delta=0.05)
+        conn.close()
+
+    def test_week_bounds_roll_forward(self):
+        cfg = server.demo_config(":memory:")
+        conn = db.connect(":memory:")
+        now = server._now().replace(microsecond=0)
+        old = now - dt.timedelta(days=15, hours=1)
+        conn.execute("INSERT INTO poll_runs (ts, account, week_start, resets_at, account_pct, local_usd, limit_usd, "
+                     "local_pct) VALUES (?,?,?,?,?,?,?,?)",
+                     (server._iso(old - dt.timedelta(days=1)), "default", server._iso(old - dt.timedelta(days=7)),
+                      server._iso(old), 10.0, 1.0, 100.0, 1.0))
+        wk = server._week_bounds(conn, cfg, "default", None, {}, now)
+        self.assertEqual(wk["basis"], "inferred")
+        r = server._parse_ts(wk["resets_at"])
+        self.assertTrue(now < r <= now + dt.timedelta(days=7))
+        self.assertEqual(round((r - old).total_seconds()) % (7 * 86400), 0)
         conn.close()
 
 

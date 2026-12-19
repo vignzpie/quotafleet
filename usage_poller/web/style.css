@@ -170,3 +170,35 @@ td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
 
 footer { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; max-width: 1280px;
   margin: 0 auto; padding: .5rem clamp(1rem, 3vw, 2rem) 2rem; }
+
+/* iteration 2 */
+a { color: var(--accent); }
+.stale-text { color: var(--warn); font-weight: 600; }
+.tabs { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.tabs .tab { border: none; border-radius: 0; padding: .3rem .8rem; background: var(--card); color: var(--muted); }
+.tabs .tab + .tab { border-left: 1px solid var(--line); }
+.tabs .tab[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 14%, var(--card)); color: var(--text); font-weight: 600; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; font-size: .8rem; }
+.seg button { border: none; border-radius: 0; padding: .2rem .65rem; color: var(--muted); }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 14%, var(--card)); color: var(--text); font-weight: 600; }
+.legend-row { margin: 0 0 .5rem; }
+.linkish { border: none; background: none; color: var(--accent); padding: 0; font-size: .85rem; }
+.linkish:hover { text-decoration: underline; }
+.expander { border: none; background: none; padding: 0; display: inline-flex; align-items: center; gap: .3rem; color: var(--text); text-align: left; }
+.expander .chev { display: inline-block; width: .8em; color: var(--muted); font-size: .75rem; transition: transform .15s; }
+.expander[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.sub-row td { font-size: .84rem; color: var(--muted); padding-top: .25rem; padding-bottom: .25rem; }
+.sub-row .src-name { padding-left: 2.1rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem; }
+.hit-dot { fill: var(--bad); stroke: var(--card); stroke-width: 2; }
+.chart text.hit-label { fill: var(--bad); font-weight: 600; }
+table.headroom tr.clickable { cursor: pointer; }
+table.headroom tr.clickable:hover td, table.headroom tr.selected td { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+table.headroom tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.mini { display: flex; align-items: center; gap: .6rem; }
+.mini .num { min-width: 3em; font-weight: 600; }
+.mini .track { flex: 1; max-width: 220px; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+.mini .fill { height: 100%; background: var(--accent); }
+.mini .fill.warn { background: var(--warn); }
+.mini .fill.bad { background: var(--bad); }
+tr.local-only td { color: var(--muted); }
